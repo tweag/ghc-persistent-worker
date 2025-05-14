@@ -91,6 +91,18 @@ See `Internal.State.ExtraLibs`.
 This is unlike GHC, which loads the `-l` libraries of every known home unit when its loader
 starts.
 
+Buck
+====
+
+The flake provides a test environment for Buck with a locally Nix-built worker.
+Enter the shell `buck` to use it:
+
+```
+$ nix develop .#buck
+$ buck build //ops/buck-test/three-layers/project/...
+
+```
+
 Cabal Flags
 ===========
 

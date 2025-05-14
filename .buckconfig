@@ -1,0 +1,47 @@
+[cells]
+root = .
+prelude = prelude
+buck2-haskell = buck2-haskell
+toolchains = toolchains
+nix = nix
+none = none
+
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+
+[external_cells]
+prelude = bundled
+buck2-haskell = git
+
+[external_cell_buck2-haskell]
+git_origin = https://github.com/tek/buck2-haskell.git
+commit_hash = 494b1b5691cf961716ba87f996a6270f0b0facb6
+
+[parser]
+target_platform_detector_spec = \
+    target:root//...->prelude//platforms:default \
+    target:toolchains//...->prelude//platforms:default \
+    target:nix//...->prelude//platforms:default \
+    target:buck2-haskell//...->prelude//platforms:default
+
+[project]
+ignore = .git, tmp, ghcHEAD-toolchains
+
+[buck2]
+materializations = deferred
+hash_all_commands = true
+
+[build]
+execution_platforms = root//platforms:host-persistent-worker
+
+[ghc-worker]
+enable = true
+
+[haskell]
+# Must be true for envs whose GHC has the .gbc backport (ghc914-gbc), see buck2-haskell/compile.bzl
+gbc = false
