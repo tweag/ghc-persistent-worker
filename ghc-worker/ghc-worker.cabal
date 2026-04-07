@@ -146,6 +146,7 @@ test-suite ghc-worker-test
     Incremental.FlowTest,
     InterfacePathTest,
     ModuleGraphIncrTest,
+    ProfileTest,
     ProjectBuildTest,
     Resource.Measure,
     Resource.BasicTest,

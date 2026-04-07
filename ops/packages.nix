@@ -158,6 +158,7 @@
       library = {
         enable = true;
         dependencies = [
+          "async"
           "aeson"
           "binary"
           "brick"
@@ -166,6 +167,8 @@
           "buck-worker-types"
           "bytestring"
           "containers"
+          "exceptions"
+          "extra"
           "generic-lens"
           "ghc-debug-brick"
           "directory"
@@ -173,9 +176,16 @@
           "fsnotify"
           "grapesy"
           "lens"
-          "microlens-platform"
+          "lifted-async"
+          "lifted-base"
+          "mtl"
+          "network"
+          "optparse-applicative"
+          "os-string"
+          "typed-process"
           "text"
           "time"
+          "unix"
           "vty"
         ];
       };
