@@ -17,7 +17,20 @@ import Data.Set qualified as Set (insert, member, singleton)
 import Data.Time (getCurrentTime)
 import Data.Traversable (for)
 import Data.Tuple (swap)
-import GHC (DynFlags, GhcException (..), IsBootInterface (..), ModIface, ModIface_ (..), ModLocation (..), Module, ModuleName, mkModule, mkModuleName, moduleName, moduleNameString)
+import GHC (
+  DynFlags,
+  GhcException (..),
+  IsBootInterface (..),
+  ModIface,
+  ModIface_ (..),
+  ModLocation (..),
+  Module,
+  ModuleName,
+  mkModule,
+  mkModuleName,
+  moduleName,
+  moduleNameString,
+  )
 import GHC.Data.Bag (emptyBag)
 import GHC.Data.Maybe (MaybeErr (..))
 import GHC.Driver.Env (HscEnv (..), hscActiveUnitId, hscSetActiveUnitId, hsc_HPT)
@@ -39,15 +52,16 @@ import GHC.Unit.Home.ModInfo (HomeModInfo (..), HomeModLinkable (..), homeModInf
 import GHC.Unit.Home.PackageTable (HomePackageTable, addHomeModInfoToHpt, lookupHpt)
 import GHC.Unit.Module (moduleNameSlashes)
 import GHC.Unit.Module.Graph (ModuleGraphNode, NodeKey (..))
-import GHC.Unit.Module.Location (addBootSuffix, pattern ModLocation)
+import GHC.Unit.Module.Location (pattern ModLocation, addBootSuffix)
 import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface (IfaceTopEnv (..), set_mi_top_env)
 import GHC.Unit.Module.WholeCoreBindings (WholeCoreBindings (..))
 import GHC.Utils.Misc (modificationTimeIfExists)
 import GHC.Utils.Outputable (ppr, ($+$))
 import GHC.Utils.Panic (throwGhcExceptionIO, tryMost)
-import Internal.Cache.Metadata (loadCachedHomeUnit, loadCachedDepUnits, readParseGHCArgs)
-import Internal.Compat.FixedNodes (pattern CompileNode, pattern FixedNode, deps)
+import Internal.Cache.Metadata (loadCachedDepUnits, loadCachedHomeUnit, readParseGHCArgs)
+import qualified Internal.Compat.FixedNodes as FixedNodes
+import Internal.Compat.FixedNodes (pattern CompileNode, pattern FixedNode)
 import Internal.Compat.GHC914 (edgeTarget, setExtraDecls)
 import Internal.Log (logTimed)
 import Prelude hiding (log)
@@ -55,8 +69,9 @@ import System.FilePath ((<.>), (</>))
 import System.OsPath.Extra (OsPath, fromOsPath, toOsPath)
 import Types.BuckArgs (IsInterpreted (Compiled, Interpreted), decodeJsonArg)
 import Types.CachedDeps (CachedDep (..), CachedDeps (..), CachedUnit (..), JsonFs (..))
-import Types.FeatureFlags (FeatureFlags (..))
+import Types.FeatureFlags (Feature (..))
 import Types.Log (Logger (..))
+import Types.Settings (Settings (..), featureOn)
 import Types.State (WorkerState (make))
 import Types.State.Make (bcoLoadState)
 
@@ -217,14 +232,14 @@ prepareHmiLoader hpt name = do
 -- Maybe this could reuse some stuff in @hscRecompStatus@?
 loadCachedDep ::
   Logger ->
-  FeatureFlags ->
+  Settings ->
   IsInterpreted ->
   HscEnv ->
   ModuleName ->
   OsPath ->
   ModuleLoadState ->
   IO ModuleLoadState
-loadCachedDep log features interp hsc_env name ifaceFile mod_load_state =
+loadCachedDep log settings interp hsc_env name ifaceFile mod_load_state =
   case mod_load_state of
     Loaded -> pure Loaded
     Waiting lock -> readMVar lock >> pure Loaded
@@ -246,17 +261,17 @@ loadCachedDep log features interp hsc_env name ifaceFile mod_load_state =
     loadHmiFull HomeModInfo {hm_iface, hm_details} = do
       logTimed log ("Loading HPT module from cache (BCO): " ++ fromOsPath ifaceFile) do
         homeMod_bytecode <-
-          if features.lazyByteCode
+          if featureOn FeatureLazyByteCode settings
 #if defined(LINKABLES)
           then pure Nothing
 #else
           then throwGhcExceptionIO $
             PprProgramError
              "ghc-worker error"
-             (text "features.lazyByteCode is on, but buck-worker-internal is not compiled with -flinkables")
+             (text "settings.lazyByteCode is on, but buck-worker-internal is not compiled with -flinkables")
 #endif
           else loadCachedByteCode hsc_env (fromOsPath ifaceFile) hm_iface hm_details
-        let hm_iface' = (if features.lazyByteCode then id else setExtraDecls Nothing) hm_iface
+        let hm_iface' = (if featureOn FeatureLazyByteCode settings then id else setExtraDecls Nothing) hm_iface
         let hmi' = HomeModInfo {
           hm_iface = hm_iface',
           hm_linkable = HomeModLinkable {homeMod_object = Nothing, homeMod_bytecode},
@@ -353,8 +368,8 @@ depsFromModuleGraph nodes target =
   where
     children acc key =
       case M.lookup key nodes of
-        Just CompileNode {deps} -> foldl' visit acc (edgeTarget <$> deps)
-        Just FixedNode {deps} -> foldl' visit acc (edgeTarget <$> deps)
+        Just CompileNode {depsCompile} -> foldl' visit acc (edgeTarget <$> depsCompile)
+        Just FixedNode {depsFixed} -> foldl' visit acc (edgeTarget <$> depsFixed)
         _ -> acc
 
     visit (seen, deps) key
@@ -381,12 +396,12 @@ depsFromModuleGraph nodes target =
 -- module, assuming its deps to be available to the compiler.
 loadCachedDeps ::
   Logger ->
-  FeatureFlags ->
+  Settings ->
   IsInterpreted ->
   (WorkerState, HscEnv) ->
   CachedDeps ->
   IO (WorkerState, HscEnv)
-loadCachedDeps log features interp (state0, hsc_env0) (CachedDeps deps) =
+loadCachedDeps log settings interp (state0, hsc_env0) (CachedDeps deps) =
   logTimed log "Loading cached deps" do
     (state1, hsc_env1) <- foldM loadDepUnit (state0, hsc_env0) byUnit
     pure (state1, hscSetActiveUnitId (hscActiveUnitId hsc_env0) hsc_env1)
@@ -405,8 +420,8 @@ loadCachedDeps log features interp (state0, hsc_env0) (CachedDeps deps) =
       flip execStateT state do
         mod_plans <- traverse (prepareDep hsc_env) mods
         liftIO $ for_ mod_plans \ (name, iface, mod_load_state) -> do
-          mod_load_state' <- loadCachedDep log features interp hsc_env name iface mod_load_state
-          loadCachedDep log features interp hsc_env name iface mod_load_state'
+          mod_load_state' <- loadCachedDep log settings interp hsc_env name iface mod_load_state
+          loadCachedDep log settings interp hsc_env name iface mod_load_state'
 
     prepareDep hsc_env CachedDep {name = JsonFs name, package = JsonFs uid} = do
       mod_load_state <- prepareHmiLoader (hsc_HPT hsc_env) name
@@ -423,12 +438,12 @@ loadCachedDeps log features interp (state0, hsc_env0) (CachedDeps deps) =
 loadHomeUnit ::
   Logger ->
   DynFlags ->
-  FeatureFlags ->
+  Settings ->
   UnitId ->
   (WorkerState, HscEnv) ->
   OsPath ->
   IO (WorkerState, HscEnv)
-loadHomeUnit log dflags0 features unit (state0, hsc_env0) path
+loadHomeUnit log dflags0 settings unit (state0, hsc_env0) path
   | hasUnit unit hsc_env0
   = pure (state0, hsc_env0)
   | otherwise
@@ -436,7 +451,7 @@ loadHomeUnit log dflags0 features unit (state0, hsc_env0) path
     cachedUnit@CachedUnit {unit_args} <- decodeJsonArg "--home-unit" path
     (state1, hsc_env1) <- fmap (fromMaybe (state0, hsc_env0)) $ for cachedUnit.dep_units \ file -> do
       deps <- decodeJsonArg "--home-unit" file
-      loadCachedDepUnits log dflags0 deps features (state0, hsc_env0)
-    dflags <- maybe (pure dflags0) (readParseGHCArgs features.flagParser hsc_env1 dflags0) unit_args
+      loadCachedDepUnits log dflags0 deps settings (state0, hsc_env0)
+    dflags <- maybe (pure dflags0) (readParseGHCArgs (featureOn FeatureFlagParser settings) hsc_env1 dflags0) unit_args
     logTimed log "Loading cached home unit" $ fmap swap do
-      runStateT (loadCachedHomeUnit log features.fixedNodesCache features.useIncrModGraph hsc_env1 unit (cachedUnit, dflags)) state1
+      runStateT (loadCachedHomeUnit log (featureOn FeatureFixedNodesCache settings) (featureOn FeatureIncrModGraph settings) hsc_env1 unit (cachedUnit, dflags)) state1

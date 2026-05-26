@@ -78,6 +78,7 @@ library
     exposed-modules:  Internal.AbiHash
                       Internal.BuildPlan
                       Internal.BuildPlan.External
+                      Internal.BuildPlan.Incremental
                       Internal.BuildPlan.Json
                       Internal.Cache.Bytecode
                       Internal.Cache.Hpt

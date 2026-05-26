@@ -18,14 +18,13 @@ import Data.String (IsString (..))
 import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import GHC.Data.FastString (FastString, bytesFS, mkFastString, mkFastStringByteString)
-import GHC.Utils.Outputable (showPprUnsafe)
 
 newtype JsonFs a =
   JsonFs { raw :: a }
   deriving stock (Eq, Ord)
 
 instance Coercible a FastString => Show (JsonFs a) where
-  show = showPprUnsafe @FastString . coerce
+  show = show @FastString . coerce
 
 jsonFsFromText ::
   Coercible a FastString =>

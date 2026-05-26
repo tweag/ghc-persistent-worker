@@ -18,7 +18,57 @@ import GHC (ModuleName (..))
 import GHC.Generics (Generic)
 import GHC.Unit (UnitId (..))
 import System.OsPath.Extra (OsPath, toOsPath)
+<<<<<<< HEAD
 import Types.JsonFs
+=======
+
+newtype JsonFs a =
+  JsonFs { raw :: a }
+  deriving stock (Eq, Ord)
+
+instance Coercible a FastString => Show (JsonFs a) where
+  show = show @FastString . coerce
+
+jsonFsFromText ::
+  Coercible a FastString =>
+  Text ->
+  JsonFs a
+jsonFsFromText =
+  JsonFs . coerce . mkFastStringByteString . encodeUtf8
+
+jsonFsToText ::
+  Coercible a FastString =>
+  JsonFs a ->
+  Text
+jsonFsToText =
+  decodeUtf8 . bytesFS . coerce
+
+jsonFsFromString ::
+  Coercible a FastString =>
+  String ->
+  JsonFs a
+jsonFsFromString =
+  JsonFs . coerce . mkFastString
+
+instance Coercible a FastString => IsString (JsonFs a) where
+  fromString = jsonFsFromString
+
+instance Coercible a FastString => FromJSON (JsonFs a) where
+  parseJSON = withText "JsonFs" (pure . jsonFsFromText)
+
+instance Coercible a FastString => ToJSON (JsonFs a) where
+  toJSON = toJSON . jsonFsToText
+
+instance Coercible a FastString => ToJSONKey (JsonFs a) where
+  toJSONKey = contramap jsonFsToText toJSONKey
+
+instance Coercible a FastString => FromJSONKey (JsonFs a) where
+  fromJSONKey =
+    FromJSONKeyText jsonFsFromText
+
+  fromJSONKeyList =
+    FromJSONKeyValue (withArray "JsonFs" (traverse (withText "JsonFs" (pure . jsonFsFromText)) . toList))
+>>>>>>> d2ae2bfe4c (Support incremental build plan computation)
 
 -- | A cross-package dependency within the project provided by Buck.
 data CachedDep =

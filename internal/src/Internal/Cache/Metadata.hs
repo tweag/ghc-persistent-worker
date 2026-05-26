@@ -1,11 +1,6 @@
 {-# LANGUAGE CPP #-}
 
-module Internal.Cache.Metadata (
-    addHomeUnitTo,
-    loadCachedDepUnits,
-    loadCachedHomeUnit,
-    readParseGHCArgs,
-  ) where
+module Internal.Cache.Metadata where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
@@ -16,16 +11,17 @@ import Control.Monad (foldM, (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict (StateT (..), modify, modifyM)
 import Data.Aeson (eitherDecodeFileStrict')
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.ByteString (ByteString)
 import Data.Coerce (coerce)
 import Data.Foldable (fold, traverse_)
+import Data.Functor ((<&>))
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
-import Data.Set (Set)
 import qualified Data.Set as Set
+import Data.Set (Set)
 import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8)
 import Data.Traversable (for)
@@ -57,6 +53,7 @@ import Internal.State (updateMakeState)
 import Internal.State.ExtraLibs (recordExtraLibs, stripLibraryInputs)
 import qualified Internal.State.Make as Make
 import Internal.State.Make (insertUnitEnv, rebuildModuleGraph, storeFixedNodeFlags, storeModuleGraphNodes)
+import System.Directory.OsPath (doesFileExist)
 import System.OsPath.Extra (OsPath, fromOsPath)
 import System.OsPath.Extra (splitExtension)
 import Types.BuckArgs (CachedBuckArgs (..), parseCachedBuckArgs)
@@ -68,10 +65,11 @@ import Types.CachedDeps (
   CachedUnit (..),
   JsonFs (..),
   )
-import Types.FeatureFlags (FeatureFlags (..))
+import Types.FeatureFlags (Feature (..))
 import Types.Log (Logger (..))
+import Types.Settings (Settings (..), featureOn)
 import Types.State (WorkerState (..))
-
+import Types.State.Make (LibLoadState (..), MakeState (..))
 
 -- | Add a fresh 'HomeUnitEnv' to the home unit graph using the supplied unit state and dependencies.
 insertHomeUnit ::
@@ -145,21 +143,23 @@ decodeJsonBuildPlan =
 -- 'GHC.ModSummary' yet. Instead, whenever such flags are non-empty, this returns them alongside the node's 'NodeKey'
 -- so the caller can stash them in 'Types.State.Make.MakeState.fixedNodeFlags', where they will be picked up and
 -- applied lazily once (and if) a summary is actually computed for that module.
+--
+-- TODO Use feature flag in initial metadata as well
 loadCachedModule ::
   Bool ->
   HscEnv ->
   UnitId ->
   JsonFs ModuleName ->
   CachedModule ->
-  IO (ModuleGraphNode, Maybe (NodeKey, NonEmpty String))
+  IO (Maybe (ModuleGraphNode, Maybe (NodeKey, NonEmpty String)))
 loadCachedModule
   useFixedNodes
   hsc_env
   unit
   (JsonFs modName)
   CachedModule {source, modules, packages, flags, units} = do
-  (node, flagsEntry) <- createNode source modName
-  pure (ModuleNode ((moduleNodeEdge <$> (homeDeps ++ packageDeps)) ++ unitDeps) node, flagsEntry)
+  createNode source modName <&> fmap \ (node, flagsEntry) ->
+    (ModuleNode ((moduleNodeEdge <$> (homeDeps ++ packageDeps)) ++ unitDeps) node, flagsEntry)
   where
     homeDeps =
       [
@@ -183,38 +183,36 @@ loadCachedModule
 
     createNode src name
       | useFixedNodes
-      = do
-        node <- createNodeFixed src name
+      = createNodeFixed src name <&> fmap \ node ->
         let mflags = do
               neFlags <- NonEmpty.nonEmpty flags
               Just (NodeKey_Module (mnKey node), neFlags)
-        pure (node, mflags)
+        in (node, mflags)
       | otherwise
-      = do
-        node <- createNodeCompile src
-        pure (node, Nothing)
+      = createNodeCompile src <&> fmap \ node -> (node, Nothing)
 
     createNodeFixed src name = do
       _ <- addHomeModuleToFinder hsc_env.hsc_FC (DefiniteHomeUnit unit Nothing) name location HsSrcFile
-      pure $ ModuleNodeFixed (ModNodeKeyWithUid (GWIB name NotBoot) unit) location
+      pure $ Just $ ModuleNodeFixed (ModNodeKeyWithUid (GWIB name NotBoot) unit) location
       where
         fopts = initFinderOpts (hsc_dflags hsc_env)
         (basename, extension) = splitExtension src
         location = mkHomeModLocation fopts name basename extension HsSrcFile
 
-    createNodeCompile src = ModuleNodeCompile <$> createNodeLegacy src
+    createNodeCompile src = fmap ModuleNodeCompile <$> createNodeLegacy src
 
     createNodeLegacy src = do
-      summResult <- summariseFile hsc_env (DefiniteHomeUnit unit Nothing) mempty (fromOsPath src) Nothing Nothing
-      summary <- eitherMessages GhcDriverMessage summResult
-
-      -- Apply per-module GHC flags.
-      (dflags', _, _) <- GHC.parseDynamicFlags
-          hsc_env.hsc_logger
-          (GHC.ms_hspp_opts summary)
-          (map GHC.noLoc flags)
-      pure summary {GHC.ms_hspp_opts = dflags'}
-
+      doesFileExist src >>= \case
+        False -> pure Nothing
+        True -> do
+          summResult <- summariseFile hsc_env (DefiniteHomeUnit unit Nothing) mempty (fromOsPath src) Nothing Nothing
+          summary <- eitherMessages GhcDriverMessage summResult
+          -- Apply per-module GHC flags.
+          (dflags', _, _) <- GHC.parseDynamicFlags
+              hsc_env.hsc_logger
+              (GHC.ms_hspp_opts summary)
+              (map GHC.noLoc flags)
+          pure $ Just summary {GHC.ms_hspp_opts = dflags'}
 
 -- | Restore non-GHC state from the Buck cache.
 -- Command line arguments interpreted directly by the worker aren't part of the unit args, but they can yet influence
@@ -270,7 +268,7 @@ loadCachedModules ::
   CachedUnit ->
   IO [(ModuleGraphNode, Maybe (NodeKey, NonEmpty String))]
 loadCachedModules useFixedNodes hsc_env unit CachedUnit {build_plan, cache} =
-  traverse (uncurry (loadCachedModule useFixedNodes hsc_env unit)) modules
+  catMaybes <$> traverse (uncurry (loadCachedModule useFixedNodes hsc_env unit)) modules
   where
     modules = Map.toList (fold (cache <|> build_plan))
 
@@ -311,8 +309,8 @@ data PreparedUnit =
     buckArgs :: Maybe OsPath
   }
 
-insertPreparedUnit :: Logger -> FeatureFlags -> HscEnv -> PreparedUnit -> StateT WorkerState IO HscEnv
-insertPreparedUnit logger features hsc_env pu = do
+insertPreparedUnit :: Logger -> Settings -> HscEnv -> PreparedUnit -> StateT WorkerState IO HscEnv
+insertPreparedUnit logger settings hsc_env pu = do
   logDebugD logger (text "Loading cached unit" <+> quotes (ppr pu.unitId))
   traverse_ loadCachedArgs pu.buckArgs
   hsc_env2 <- liftIO do
@@ -323,7 +321,7 @@ insertPreparedUnit logger features hsc_env pu = do
     pure (hscSetActiveUnitId pu.unitId hsc_env1)
 
   modify (updateMakeState (recordExtraLibs pu.unitId pu.dflags . insertUnitEnv hsc_env2))
-  results <- liftIO $ traverse (uncurry (loadCachedModule features.fixedNodesCache hsc_env2 pu.unitId)) pu.moduleEntries
+  results <- liftIO $ catMaybes <$> traverse (uncurry (loadCachedModule (featureOn FeatureFixedNodesCache settings) hsc_env2 pu.unitId)) pu.moduleEntries
   let (nodes, flagEntries) = unzip results
   modify (updateMakeState (storeFixedNodeFlags (catMaybes flagEntries) . storeModuleGraphNodes (nodes <> externalUnitNodes hsc_env2)))
   pure hsc_env2
@@ -331,14 +329,14 @@ insertPreparedUnit logger features hsc_env pu = do
 loadCachedBuildPlan ::
   HscEnv ->
   DynFlags ->
-  FeatureFlags ->
+  Settings ->
   Set UnitId ->
   CachedBuildPlan ->
   IO (Maybe PreparedUnit)
-loadCachedBuildPlan hsc_env1 dflags0 features allUnitIds CachedBuildPlan {name = JsonFs unitId, build_plan} = do
+loadCachedBuildPlan hsc_env1 dflags0 settings allUnitIds CachedBuildPlan {name = JsonFs unitId, build_plan} = do
   cachedUnit@CachedUnit {unit_args} <- decodeJsonBuildPlan build_plan
   for unit_args \ argsFile -> do
-    dflags1 <- readParseGHCArgs features.flagParser hsc_env1 dflags0 argsFile
+    dflags1 <- readParseGHCArgs (featureOn FeatureFlagParser settings) hsc_env1 dflags0 argsFile
     (dflags2, dbs, unitState, homeUnit) <- initUnitsAndPlatform hsc_env1 dflags1 allUnitIds
     let moduleEntries = Map.toList (fold (cachedUnit.cache <|> cachedUnit.build_plan))
     pure PreparedUnit {
@@ -390,15 +388,15 @@ loadCachedDepUnits ::
   Logger ->
   DynFlags ->
   CachedBuildPlans ->
-  FeatureFlags ->
+  Settings ->
   (WorkerState, HscEnv) ->
   IO (WorkerState, HscEnv)
-loadCachedDepUnits logger dflags0 (CachedBuildPlans buildPlans) features (state0, hsc_env0) = do
+loadCachedDepUnits logger dflags0 (CachedBuildPlans buildPlans) settings (state0, hsc_env0) = do
   let hsc_env1 = Make.loadState hsc_env0 state0.make
   logTimed logger "Loading cached dep units" $ fmap swap do
     let (total, missing) = compareUnits hsc_env1 buildPlans
-    prepared <- catMaybes <$> traverser (loadCachedBuildPlan hsc_env1 dflags0 features total) missing
-    (hsc_env2, state1) <- runStateT (foldM (insertPreparedUnit logger features) hsc_env1 prepared) state0
-    pure (hsc_env2, updateMakeState (Make.rebuildModuleGraph features.useIncrModGraph) state1)
+    prepared <- catMaybes <$> traverser (loadCachedBuildPlan hsc_env1 dflags0 settings total) missing
+    (hsc_env2, state1) <- runStateT (foldM (insertPreparedUnit logger settings) hsc_env1 prepared) state0
+    pure (hsc_env2, updateMakeState (Make.rebuildModuleGraph (featureOn FeatureIncrModGraph settings)) state1)
   where
-    traverser = if features.concurrentInitUnits then processConcurrent else traverse
+    traverser = if (featureOn FeatureConcurrentInitUnits settings) then processConcurrent else traverse

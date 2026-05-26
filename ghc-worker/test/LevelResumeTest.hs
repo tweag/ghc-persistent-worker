@@ -79,7 +79,8 @@ import Test.Source (writeProjectSources)
 import Test.Tasty (TestTree, testGroup)
 import Types.Env (Env (..))
 import Types.Args (Args (..))
-import Types.FeatureFlags (FeatureFlags (..))
+import Types.FeatureFlags (Feature (..))
+import Types.Settings (setFeature)
 import Types.State (WorkerState (..))
 import Types.State.Make (MakeState (..))
 
@@ -287,7 +288,7 @@ levelError result = 28914 `elem` failureCodes result
 noIncrModGraph :: TestEnv -> TestEnv
 noIncrModGraph testEnv =
   testEnv {
-    baseArgs = testEnv.baseArgs {features = testEnv.baseArgs.features {useIncrModGraph = False}}
+    baseArgs = testEnv.baseArgs {settings = setFeature FeatureIncrModGraph False testEnv.baseArgs.settings}
   }
 
 test_levelResume :: TestTree

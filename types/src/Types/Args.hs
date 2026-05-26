@@ -11,11 +11,11 @@ import GHC.Paths (libdir)
 import GHC.Unit (UnitId)
 import GHC.Utils.Outputable (showPprUnsafe)
 import System.OsPath.Extra (OsPath, toOsPath)
-import Types.BuildPlan.Incremental (BuckHashesPath)
-import Types.CachedDeps (CachedBuildPlans, CachedDeps)
-import Types.FeatureFlags (FeatureFlags, defaultFeatureFlags)
-import Types.Target (ModuleTarget)
 import Types.BuildPlan (ModuleKey)
+import Types.BuildPlan.Incremental (BuckHashesPath, BuildPlanPath, IncrementalStatePath)
+import Types.CachedDeps (CachedBuildPlans, CachedDeps)
+import Types.Settings (Settings, defaultSettings)
+import Types.Target (ModuleTarget)
 
 newtype TargetId = TargetId {string :: String}
   deriving newtype (Show, Eq, Ord)
@@ -93,9 +93,11 @@ data Args =
     binPath :: [OsPath],
     tempDir :: Maybe OsPath,
     unit :: Maybe UnitName,
-    buildPlan :: Maybe OsPath,
+    buildPlan :: Maybe BuildPlanPath,
     -- | The file containing the current source hashes tracked by the external build tool.
     sourceHashes :: Maybe BuckHashesPath,
+    -- | The path for the state file in which the worker stores the hashes of source files for incremental build plans.
+    incrementalState :: Maybe IncrementalStatePath,
     -- | The build plan fields included in the JSON.
     fields :: Maybe (NonEmpty BuildPlanField),
     moduleTarget :: Maybe ModuleTarget,
@@ -106,7 +108,7 @@ data Args =
     cachedDeps :: Maybe CachedDeps,
     homeUnit :: Maybe OsPath,
     isBinary :: Bool,
-    features :: FeatureFlags,
+    settings :: Settings,
     unitArgsPath :: Maybe String,
     unitBuckArgsPath :: Maybe String,
     depUnitsPath :: Maybe String
@@ -123,6 +125,7 @@ emptyArgs env =
     unit = Nothing,
     buildPlan = Nothing,
     sourceHashes = Nothing,
+    incrementalState = Nothing,
     fields = Nothing,
     moduleTarget = Nothing,
     ghcOptions = [],
@@ -132,7 +135,7 @@ emptyArgs env =
     cachedDeps = Nothing,
     homeUnit = Nothing,
     isBinary = False,
-    features = defaultFeatureFlags,
+    settings = defaultSettings,
     unitArgsPath = Nothing,
     unitBuckArgsPath = Nothing,
     depUnitsPath = Nothing
