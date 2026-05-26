@@ -115,6 +115,7 @@
           "optparse-applicative"
           "process"
           "text"
+          "unix"
         ];
       };
       executables.buck-proxy = {
@@ -268,8 +269,8 @@
           "bytestring"
           "containers"
           "directory"
-          "extra"
           "exceptions"
+          "extra"
           "file-io"
           "filepath"
           "generic-lens"
