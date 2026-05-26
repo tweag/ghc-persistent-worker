@@ -1,11 +1,6 @@
 {-# LANGUAGE CPP #-}
 
-module Internal.Cache.Metadata (
-    addHomeUnitTo,
-    loadCachedDepUnits,
-    loadCachedHomeUnit,
-    readParseGHCArgs,
-  ) where
+module Internal.Cache.Metadata where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
@@ -16,16 +11,17 @@ import Control.Monad (foldM, (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict (StateT (..), modify, modifyM)
 import Data.Aeson (eitherDecodeFileStrict')
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.ByteString (ByteString)
 import Data.Coerce (coerce)
 import Data.Foldable (fold, traverse_)
+import Data.Functor ((<&>))
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
-import Data.Set (Set)
 import qualified Data.Set as Set
+import Data.Set (Set)
 import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8)
 import Data.Traversable (for)
@@ -57,6 +53,7 @@ import Internal.Log (logDebugD, logTimed, logTimedD)
 import Internal.State (updateMakeState)
 import qualified Internal.State.Make as Make
 import Internal.State.Make (insertUnitEnv, rebuildModuleGraph, storeFixedNodeFlags, storeModuleGraphNodes)
+import System.Directory.OsPath (doesFileExist)
 import System.OsPath.Extra (OsPath, fromOsPath)
 import System.OsPath.Extra (splitExtension)
 import Types.BuckArgs (CachedBuckArgs (..), parseCachedBuckArgs)
@@ -71,8 +68,7 @@ import Types.CachedDeps (
 import Types.FeatureFlags (FeatureFlags (..))
 import Types.Log (Logger (..))
 import Types.State (WorkerState (..))
-import Types.State.Make (FixedNodeFlags, LibLoadState (..), MakeState (..))
-
+import Types.State.Make (LibLoadState (..), MakeState (..))
 
 -- | Add a fresh 'HomeUnitEnv' to the home unit graph using the supplied unit state and dependencies.
 insertHomeUnit ::
@@ -146,16 +142,18 @@ decodeJsonBuildPlan =
 -- 'GHC.ModSummary' yet. Instead, whenever such flags are non-empty, this returns them alongside the node's 'NodeKey'
 -- so the caller can stash them in 'Types.State.Make.MakeState.fixedNodeFlags', where they will be picked up and
 -- applied lazily once (and if) a summary is actually computed for that module.
+--
+-- TODO Use feature flag in initial metadata as well
 loadCachedModule ::
   Bool ->
   HscEnv ->
   UnitId ->
   JsonFs ModuleName ->
   CachedModule ->
-  IO (ModuleGraphNode, Maybe (NodeKey, NonEmpty String))
+  IO (Maybe (ModuleGraphNode, Maybe (NodeKey, NonEmpty String)))
 loadCachedModule useFixedNodes hsc_env unit (JsonFs modName) CachedModule {source, modules, packages, flags} = do
-  (node, flagsEntry) <- createNode source modName
-  pure (ModuleNode (moduleNodeEdge <$> (homeDeps ++ packageDeps)) node, flagsEntry)
+  createNode source modName <&> fmap \ (node, flagsEntry) ->
+    (ModuleNode (moduleNodeEdge <$> (homeDeps ++ packageDeps)) node, flagsEntry)
   where
     homeDeps =
       [
@@ -174,38 +172,36 @@ loadCachedModule useFixedNodes hsc_env unit (JsonFs modName) CachedModule {sourc
 
     createNode src name
       | useFixedNodes
-      = do
-        node <- createNodeFixed src name
+      = createNodeFixed src name <&> fmap \ node ->
         let mflags = do
               neFlags <- NonEmpty.nonEmpty flags
               Just (NodeKey_Module (mnKey node), neFlags)
-        pure (node, mflags)
+        in (node, mflags)
       | otherwise
-      = do
-        node <- createNodeCompile src
-        pure (node, Nothing)
+      = createNodeCompile src <&> fmap \ node -> (node, Nothing)
 
     createNodeFixed src name = do
       _ <- addHomeModuleToFinder hsc_env.hsc_FC (DefiniteHomeUnit unit Nothing) name location HsSrcFile
-      pure $ ModuleNodeFixed (ModNodeKeyWithUid (GWIB name NotBoot) unit) location
+      pure $ Just $ ModuleNodeFixed (ModNodeKeyWithUid (GWIB name NotBoot) unit) location
       where
         fopts = initFinderOpts (hsc_dflags hsc_env)
         (basename, extension) = splitExtension src
         location = mkHomeModLocation fopts name basename extension HsSrcFile
 
-    createNodeCompile src = ModuleNodeCompile <$> createNodeLegacy src
+    createNodeCompile src = fmap ModuleNodeCompile <$> createNodeLegacy src
 
     createNodeLegacy src = do
-      summResult <- summariseFile hsc_env (DefiniteHomeUnit unit Nothing) mempty (fromOsPath src) Nothing Nothing
-      summary <- eitherMessages GhcDriverMessage summResult
-
-      -- Apply per-module GHC flags.
-      (dflags', _, _) <- GHC.parseDynamicFlags
-          hsc_env.hsc_logger
-          (GHC.ms_hspp_opts summary)
-          (map GHC.noLoc flags)
-      pure summary {GHC.ms_hspp_opts = dflags'}
-
+      doesFileExist src >>= \case
+        False -> pure Nothing
+        True -> do
+          summResult <- summariseFile hsc_env (DefiniteHomeUnit unit Nothing) mempty (fromOsPath src) Nothing Nothing
+          summary <- eitherMessages GhcDriverMessage summResult
+          -- Apply per-module GHC flags.
+          (dflags', _, _) <- GHC.parseDynamicFlags
+              hsc_env.hsc_logger
+              (GHC.ms_hspp_opts summary)
+              (map GHC.noLoc flags)
+          pure $ Just summary {GHC.ms_hspp_opts = dflags'}
 
 -- | Restore non-GHC state from the Buck cache.
 -- Command line arguments interpreted directly by the worker aren't part of the unit args, but they can yet influence
@@ -261,7 +257,7 @@ loadCachedModules ::
   CachedUnit ->
   IO [(ModuleGraphNode, Maybe (NodeKey, NonEmpty String))]
 loadCachedModules useFixedNodes hsc_env unit CachedUnit {build_plan, cache} =
-  traverse (uncurry (loadCachedModule useFixedNodes hsc_env unit)) modules
+  catMaybes <$> traverse (uncurry (loadCachedModule useFixedNodes hsc_env unit)) modules
   where
     modules = Map.toList (fold (cache <|> build_plan))
 
