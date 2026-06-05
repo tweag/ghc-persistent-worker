@@ -1,7 +1,7 @@
 {-# LANGUAGE CPP #-}
 
 module Main where
- 
+
 import qualified BuildPlanTest.Test1 (test_buildPlan)
 import qualified BuildPlanTest.Test2 (test_buildPlan)
 import BuildThTest (test_buildTh)
@@ -15,6 +15,8 @@ import ExtUnitResumeTest (test_extUnitResume)
 import LevelResumeTest (test_levelResume)
 import FlagParserTest (test_parseBuckArgs)
 import ImportsTest (test_imports)
+import Incremental.BuildTest (test_incrementalBuild)
+import Incremental.FlowTest (test_incrementalFlow)
 import InterfacePathTest (test_interfacePath)
 import ModuleGraphIncrTest (test_moduleGraphIncr)
 import ProjectBuildTest (test_projectBuild)
@@ -30,6 +32,7 @@ import Test.Tasty (
   defaultMainWithIngredients,
   dependentTestGroup,
   includingOptions,
+  testGroup,
   )
 
 -- | Some tests require our GHC patches.
@@ -72,7 +75,11 @@ testsGeneral =
     test_buildTh,
     test_extUnitResume,
     test_levelResume,
-    test_extraLibs
+    test_extraLibs,
+    testGroup "incremental metadata" [
+      test_incrementalBuild,
+      test_incrementalFlow
+    ]
   ]
   <>
   byteCodeCacheTests

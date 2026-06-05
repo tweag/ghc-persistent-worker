@@ -136,6 +136,10 @@ test-suite ghc-worker-test
     LevelResumeTest,
     FlagParserTest,
     ImportsTest,
+    Incremental.BuildTest,
+    Incremental.Flow,
+    Incremental.FlowData,
+    Incremental.FlowTest,
     InterfacePathTest,
     ModuleGraphIncrTest,
     ProjectBuildTest,
@@ -161,7 +165,9 @@ test-suite ghc-worker-test
     ghc-worker-test-common,
     hedgehog >= 1.5,
     process,
+    monad-control,
     tasty >= 1.5.4,
     tasty-hedgehog,
     tasty-hunit,
-    text
+    text,
+    transformers
