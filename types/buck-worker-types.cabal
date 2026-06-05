@@ -50,6 +50,7 @@ library
     Types.FeatureFlags
     Types.Imports
     Types.JsonFs
+    Types.BuildPlan.Incremental
     Types.Grpc
     Types.Api
     Types.Log
