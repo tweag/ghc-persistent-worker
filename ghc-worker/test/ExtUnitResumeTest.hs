@@ -157,7 +157,8 @@ build =
       rebuild = RebuildSet {moduleKeys = mempty, allAffectedKeys = mempty, hasChanges = True}
     },
     resumeSchedule = resumeSchedule',
-    allKeys = scheduleKeys resumeSchedule'
+    allKeys = scheduleKeys resumeSchedule',
+    incrementalBuildPlan = False
   }
   where
     resumeSchedule' = fst (sortSchedule thResumeTasks)
@@ -169,7 +170,7 @@ runResume testEnv = do
   extDepDbs <- liftIO (createExtDepPackageDbs sessionEnv0.tempDir extDeps)
   let sessionEnv = sessionEnv0 {extDepDbs, extDeps}
       -- One job, so that unit 3's splice runs before unit 1 is restored.
-      buildSys = mkBuildSystem 1 sessionEnv
+      buildSys = mkBuildSystem 1 False sessionEnv
 
   initialResult <- liftIO do
     writeProjectSources sessionEnv.sourceDir build.initial.modules

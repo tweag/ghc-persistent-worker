@@ -199,7 +199,8 @@ projectBuild initialTasks =
       rebuild = RebuildSet {moduleKeys = mempty, allAffectedKeys = mempty, hasChanges = True}
     },
     resumeSchedule = resumeSchedule',
-    allKeys = scheduleKeys resumeSchedule'
+    allKeys = scheduleKeys resumeSchedule',
+    incrementalBuildPlan = False
   }
   where
     resumeSchedule' = fst (sortSchedule allTasks)
@@ -239,7 +240,7 @@ failureCodes result =
 oneBuild :: Splice -> TestEnv -> TestT IO ([String], BuildResult)
 oneBuild splice testEnv = do
   env <- liftIO (newSessionEnv (enableLazyByteCode testEnv))
-  let buildSys = mkBuildSystem 1 env
+  let buildSys = mkBuildSystem 1 False env
   result <- liftIO do
     writeSources env splice
     buildSys.runInitialBuild (fst (sortSchedule allTasks))
@@ -257,7 +258,7 @@ resume ::
   TestT IO ([String], BuildResult)
 resume adjust splice initialTasks testEnv = do
   env <- liftIO (newSessionEnv (adjust (enableLazyByteCode testEnv)))
-  let buildSys = mkBuildSystem 1 env
+  let buildSys = mkBuildSystem 1 False env
       build = projectBuild initialTasks
   initialResult <- liftIO do
     writeSources env splice

@@ -69,8 +69,8 @@ testUnrelatedLibrary testEnv = do
   results <- liftIO do
     writeProjectSources env.sourceDir (Map.fromList [(m.key, source m) | m <- [module1, module2]])
     sequence [
-      runMetadata env (withLibrary missingDir "ghc_worker_test_missing" . metadataArgs env) unit1,
-      runMetadata env (metadataArgs env) unit2,
+      runMetadata env (withLibrary missingDir "ghc_worker_test_missing" . metadataArgs env False) unit1,
+      runMetadata env (metadataArgs env False) unit2,
       runCompile env (initialCompileArgs env) module1.key,
       runCompile env (initialCompileArgs env) module2.key
       ]
@@ -149,8 +149,8 @@ testDependencyLibrary testEnv = do
     writeFile (srcDir ++ "/" ++ fromOsPath (moduleSourcePath module1.key)) unit1Source
     writeFile (srcDir ++ "/" ++ fromOsPath (moduleSourcePath module2.key)) unit2Source
     sequence [
-      runMetadata env (withLibrary libDir "ghc_worker_test_answer" . metadataArgs env) unit1,
-      runMetadata env (metadataArgs env) unit2,
+      runMetadata env (withLibrary libDir "ghc_worker_test_answer" . metadataArgs env False) unit1,
+      runMetadata env (metadataArgs env False) unit2,
       runCompile env (initialCompileArgs env) module1.key,
       runCompile env (initialCompileArgs env) module2.key
       ]
@@ -221,8 +221,8 @@ testAnnotationLibrary testEnv = do
     writeFile (srcDir ++ "/" ++ fromOsPath (moduleSourcePath module1.key)) unit1AnnSource
     writeFile (srcDir ++ "/" ++ fromOsPath (moduleSourcePath module2.key)) unit2AnnSource
     sequence [
-      runMetadata env (withLibrary libDir "ghc_worker_test_annotation" . metadataArgs env) unit1,
-      runMetadata env (metadataArgs env) unit2,
+      runMetadata env (withLibrary libDir "ghc_worker_test_annotation" . metadataArgs env False) unit1,
+      runMetadata env (metadataArgs env False) unit2,
       runCompile env (initialCompileArgs env) module1.key,
       runCompile env (initialCompileArgs env) module2.key
       ]

@@ -55,9 +55,9 @@ plainArgs sessionEnv _ = (sessionEnv.shared.baseArgs, mempty)
 buildUpToB :: SessionEnv -> IO ()
 buildUpToB sessionEnv = do
   writeProjectSources sessionEnv.sourceDir allModules
-  _ <- runMetadata sessionEnv (metadataArgs sessionEnv) unit0
+  _ <- runMetadata sessionEnv (metadataArgs sessionEnv False) unit0
   _ <- runCompile sessionEnv (plainArgs sessionEnv) keyA
-  _ <- runMetadata sessionEnv (metadataArgs sessionEnv) unit1
+  _ <- runMetadata sessionEnv (metadataArgs sessionEnv False) unit1
   _ <- runCompile sessionEnv (plainArgs sessionEnv) keyB
   pure ()
 
