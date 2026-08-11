@@ -118,3 +118,72 @@ For example, running `cabal build -funit-index` enables the unit-index feature.
 
   This allows the worker to hook into the bytecode loading procedure to lazily compile interface Core to bytecode when
   the module is requested for a splice or test execution.
+
+You can build the worker executable with a GHC built in a local checkout, as long as the GHC configured in `flake.nix`
+is binary compatible (i.e. you made some changes to the branch used here, and didn't change the interface format).
+
+Assuming the build directory is `/path/to/ghc/_build`, you can execute:
+
+```
+nix run .#rebuild-impure-worker /path/to/ghc/_build
+```
+
+The app will print the path of the executable, which can then be inserted into the `binary_path` attribute of the
+`impure_worker` target named `impure_ghc_worker` in `toolchains/BUCK`.
+In order to use it, the `persistent_worker` target must set the attribute `worker = ":impure_ghc_worker"`.
+
+This will cause subsequent Buck builds to use the new worker executable.
+
+HLS
+===
+
+When the GHC used to build HLS includes patches that influence CPP pragmas in the worker, you need to enable those in
+`cabal.project`.
+
+An HLS version patched for the MWB GHC can be run with `nix run .#hls`.
+
+Cachix
+======
+
+In order to avoid having to rebuild GHC when first using a new upstream change, you can add this Cachix instance to your
+Nix config:
+
+```nix
+  nix = {
+    settings.substituters = ["https://ghc-server.cachix.org"];
+    settings.trusted-public-keys = ["ghc-server.cachix.org-1:VPQv6cKWK7QjnkgE/v2zMBAvqdSdyRsLt2xGh7APKWc="];
+  };
+```
+
+It can be provided as CLI arguments as well:
+
+```
+$ nix --option extra-substituters https://ghc-server.cachix.org --option extra-trusted-public-keys ghc-server.cachix.org-1:VPQv6cKWK7QjnkgE/v2zMBAvqdSdyRsLt2xGh7APKWc= run .#buck-tests
+```
+
+GHC server
+==========
+
+The package `ghc-server` provides two executables that allow testing the worker in server mode without a Buck build from
+the CLI.
+The executable `ghc-server` starts the worker's gRPC server, while `ghc-client` sends requests in a custom format:
+
+```
+$ nix run .#ghc-server -- path/to/project &
+$ nix run .#ghc-client -- path/to/project unit1:metadata unit1:modules
+$ nix run .#ghc-client -- path/to/project unit2 unit3:Module3
+```
+
+Units are configured with JSON files in their directory:
+
+```
+$ ls path/to/project/unit2
+Module2.hs unit.json
+$ cat path/to/project/unit2/unit.json
+{
+  "deps": ["unit1"],
+  "args": ["-package", "base"]
+}
+```
+
+You can run the flake app `.#test-server` to see an example build.
