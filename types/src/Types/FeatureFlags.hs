@@ -15,6 +15,8 @@ data FeatureFlag =
   |
   FeatureInstrument
   |
+  FeatureIncrementalBuildPlan
+  |
   FeatureLazyByteCode
   |
   FeatureIncrModGraph
@@ -31,6 +33,8 @@ data FeatureFlags =
     concurrentInitUnits :: Bool,
     -- | Integrated with accompanying monitoring instrument app
     instrument :: Bool,
+    -- | Use incremental metadata (only re-downsweep changed modules).
+    incrementalBuildPlan :: Bool,
     -- | Load bytecode on demand when linking splices or evaluating tests.
     lazyByteCode :: Bool,
     -- | Use incremental update of ModuleGraph.
@@ -68,6 +72,7 @@ defaultFeatureFlags =
     flagParser = False,
     concurrentInitUnits = True,
     instrument = False,
+    incrementalBuildPlan = True,
 #if defined(LINKABLES)
     lazyByteCode = True,
 #else
