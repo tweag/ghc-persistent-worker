@@ -107,8 +107,8 @@ dispatch hooks env args =
     compileHpt = compileAndReadAbiHash CompManager compileModule hooks args
 
     compileModule target = do
-      fixedNodeFlags <- liftIO (fmap (.make.fixedNodeFlags) (readMVar env.state))
-      compileModuleWithDepsInHpt env.log fixedNodeFlags target
+      fixedNodeFlags <- liftIO (readFixedNodeFlags env)
+      compileModuleWithDepsInHpt env.log fixedNodeFlags hooks.events target
 
     withTarget f (target :: TargetSpec) =
       reifyGhc $ \session -> do
