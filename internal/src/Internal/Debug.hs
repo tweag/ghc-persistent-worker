@@ -157,6 +157,10 @@ debugSocketPath :: TargetSpec -> FilePath
 debugSocketPath target =
   "/tmp/ghc-persistent-worker/debug-sockets" </> show (fingerprintString (renderTargetSpec target))
 
+debugSocketPathTarget :: Target -> FilePath
+debugSocketPathTarget target =
+  "/tmp/ghc-persistent-worker/debug-sockets" </> show (fingerprintString (show target))
+
 #if defined(UNIT_INDEX)
 
 -- | Examine common reasons why an import may not be found by GHC during compilation.
