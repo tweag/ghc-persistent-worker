@@ -27,6 +27,7 @@ library
 
   exposed-modules:
     BuckWorkerProto,
+    BuckWorkerProto.Protocol,
     Proto.Worker,
     Proto.Worker_Fields,
     Proto.Executor,
