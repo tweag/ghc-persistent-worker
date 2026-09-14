@@ -305,7 +305,6 @@
           "extra"
           "file-io"
           "filepath"
-          "generic-lens"
           "ghc"
           "ghc-paths"
           "hashable"
