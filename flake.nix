@@ -24,12 +24,12 @@
     compilers = {
 
       mercury-ghc9101.source.build = {
-        url = "https://github.com/MercuryTechnologies/ghc";
+        url = "https://gitlab.haskell.org/ghc/ghc";
         version = "9.10.1";
         flavour = "release+split_sections+ipe";
-        # branch: wavewave/20261105-new
-        rev = "dd35f2f85952cb5c9767d00595551dc8fac0a3f2";
-        hash = "sha256-fXS5hu/yGGRPBQ4kw5JXseZvG4l4+hN4x5AN1Qk9v54=";
+        # branch: wip/torsten.schmits/mwb-26-09/abstract-linkables
+        rev = "141cdf7724dfdae4d6adac2d7f987acdd5b24276";
+        hash = "sha256-U0cEt6fHMkcriTHrTGcVFjJUHNXacW8mxMMgjCjVJX8=";
       };
 
       mercury-ghc9141 = {
