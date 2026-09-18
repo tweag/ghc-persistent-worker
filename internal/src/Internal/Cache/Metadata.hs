@@ -65,8 +65,9 @@ import Types.CachedDeps (
   CachedUnit (..),
   JsonFs (..),
   )
-import Types.FeatureFlags (FeatureFlags (..))
+import Types.FeatureFlags (Feature (..))
 import Types.Log (Logger (..))
+import Types.Settings (Settings (..), featureOn)
 import Types.State (WorkerState (..))
 import Types.State.Make (LibLoadState (..), MakeState (..))
 
@@ -308,8 +309,8 @@ data PreparedUnit =
     buckArgs :: Maybe OsPath
   }
 
-insertPreparedUnit :: Logger -> FeatureFlags -> HscEnv -> PreparedUnit -> StateT WorkerState IO HscEnv
-insertPreparedUnit logger features hsc_env pu = do
+insertPreparedUnit :: Logger -> Settings -> HscEnv -> PreparedUnit -> StateT WorkerState IO HscEnv
+insertPreparedUnit logger settings hsc_env pu = do
   logDebugD logger (text "Loading cached unit" <+> quotes (ppr pu.unitId))
   traverse_ loadCachedArgs pu.buckArgs
   hsc_env2 <- liftIO do
@@ -318,22 +319,22 @@ insertPreparedUnit logger features hsc_env pu = do
     pure (hscSetActiveUnitId pu.unitId hsc_env1)
 
   modify (updateMakeState (updateExtraLibs pu.unitId pu.dflags . insertUnitEnv hsc_env2))
-  results <- liftIO $ traverse (uncurry (loadCachedModule features.fixedNodesCache hsc_env2 pu.unitId)) pu.moduleEntries
-  let (nodes, flagEntries) = unzip results
+  results <- liftIO $ traverse (uncurry (loadCachedModule (featureOn FeatureFixedNodesCache settings) hsc_env2 pu.unitId)) pu.moduleEntries
+  let (nodes, flagEntries) = unzip (catMaybes results)
   modify (updateMakeState (storeFixedNodeFlags (catMaybes flagEntries) . storeModuleGraphNodes nodes))
   pure hsc_env2
 
 loadCachedBuildPlan ::
   HscEnv ->
   DynFlags ->
-  FeatureFlags ->
+  Settings ->
   Set UnitId ->
   CachedBuildPlan ->
   IO (Maybe PreparedUnit)
-loadCachedBuildPlan hsc_env1 dflags0 features allUnitIds CachedBuildPlan {name = JsonFs unitId, build_plan} = do
+loadCachedBuildPlan hsc_env1 dflags0 settings allUnitIds CachedBuildPlan {name = JsonFs unitId, build_plan} = do
   cachedUnit@CachedUnit {unit_args} <- decodeJsonBuildPlan build_plan
   for unit_args \ argsFile -> do
-    dflags1 <- readParseGHCArgs features.flagParser hsc_env1 dflags0 argsFile
+    dflags1 <- readParseGHCArgs (featureOn FeatureFlagParser settings) hsc_env1 dflags0 argsFile
     (dflags2, dbs, unitState, homeUnit) <- initUnitsAndPlatform hsc_env1 dflags1 allUnitIds
     let moduleEntries = Map.toList (fold (cachedUnit.cache <|> cachedUnit.build_plan))
     pure PreparedUnit {
@@ -385,15 +386,15 @@ loadCachedDepUnits ::
   Logger ->
   DynFlags ->
   CachedBuildPlans ->
-  FeatureFlags ->
+  Settings ->
   (WorkerState, HscEnv) ->
   IO (WorkerState, HscEnv)
-loadCachedDepUnits logger dflags0 (CachedBuildPlans buildPlans) features (state0, hsc_env0) = do
+loadCachedDepUnits logger dflags0 (CachedBuildPlans buildPlans) settings (state0, hsc_env0) = do
   let hsc_env1 = Make.loadState hsc_env0 state0.make
   logTimed logger "Loading cached dep units" $ fmap swap do
     let (total, missing) = compareUnits hsc_env1 buildPlans
-    prepared <- catMaybes <$> traverser (loadCachedBuildPlan hsc_env1 dflags0 features total) missing
-    (hsc_env2, state1) <- runStateT (foldM (insertPreparedUnit logger features) hsc_env1 prepared) state0
-    pure (hsc_env2, updateMakeState (Make.rebuildModuleGraph features.useIncrModGraph) state1)
+    prepared <- catMaybes <$> traverser (loadCachedBuildPlan hsc_env1 dflags0 settings total) missing
+    (hsc_env2, state1) <- runStateT (foldM (insertPreparedUnit logger settings) hsc_env1 prepared) state0
+    pure (hsc_env2, updateMakeState (Make.rebuildModuleGraph settings.useIncrModGraph) state1)
   where
-    traverser = if features.concurrentInitUnits then processConcurrent else traverse
+    traverser = if (featureOn FeatureConcurrentInitUnits settings) then processConcurrent else traverse
