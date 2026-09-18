@@ -16,6 +16,7 @@ import Data.Foldable (for_)
 import Data.IORef (atomicModifyIORef')
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Text (Text)
@@ -25,13 +26,15 @@ import GHC.Utils.Outputable (ppr, (<+>))
 import GhcServer.Build.Compile (compileSingleModule)
 import GhcServer.Build.Diff (UnitDiff (..), changedModuleKeys, moduleGraphDelta, staleClosure)
 import GhcServer.Build.Execute (executeModuleTask)
+import GhcServer.Executors.Manage (recordExecutorStats)
+import GhcServer.Executors.Task (executeModuleTaskExecutor)
 import GhcServer.Build.Metadata (runMetadata)
 import GhcServer.Build.Schedule (
   BuildExt (..),
-  BuildStatus (..),
   ModuleInfo (..),
   ModuleKey (..),
   TaskKey (..),
+  TaskValue (..),
   buildModuleCachedDeps,
   resolutionsFromModuleMap,
   resolveFromCachedUnit,
@@ -39,8 +42,8 @@ import GhcServer.Build.Schedule (
   )
 import GhcServer.Data.BuildCache (BuildCache (..))
 import GhcServer.Data.BuildEnv (BuildEnv (..))
-import GhcServer.Data.Unit (Project (..), Unit (..))
 import GhcServer.Data.BuildEvent (BuildEvent (..), logEvent)
+import GhcServer.Data.Unit (Project (..), Unit (..))
 import GhcServer.Log qualified as Log
 import GhcServer.Log (emitLog)
 import GhcWorker.Grpc (pushBytecodeState)
@@ -48,7 +51,7 @@ import Test.Data.Scheduler (Phase (..), Propagated (..), SchedulerState (..), Ta
 import Types.Api (
   Event (..),
   HomeModule (..),
-  MemoryUsage,
+  ProcessStats,
   RequestId (..),
   Target (..),
   UnitName (..),
@@ -78,12 +81,14 @@ emitBytecodeState env = for_ env.instrChan (pushBytecodeState env.stateVar)
 -- @instrument@ UI can match events to the exact task instance instead of matching by target text (which
 -- collides when the same target is dispatched more than once, e.g. as both a direct request and a transitive
 -- dependency of another request).
-nextRequestId :: BuildEnv -> IO Int
-nextRequestId env = atomicModifyIORef' env.requestIdCounter \ n -> (n + 1, n)
+nextRequestId :: BuildEnv -> IO RequestId
+nextRequestId env = RequestId <$> atomicModifyIORef' env.requestIdCounter \ n -> (n + 1, n)
 
--- | Send a 'CompileStart' event for a metadata or compile task about to run.
-emitTaskStart :: BuildEnv -> Int -> Target -> IO ()
-emitTaskStart env requestId target = emitEvent env CompileStart {target, debuggable = False, requestId}
+-- | Send a 'CompileStart' event for a metadata or compile task about to run. @process@ marks whether this
+-- task instance runs (or, for execute tasks, is about to run) in a subprocess -- always 'False' except for
+-- execute tasks dispatched with @--process@ (see 'dispatchTask').
+emitTaskStart :: BuildEnv -> RequestId -> Target -> Bool -> IO ()
+emitTaskStart env requestId target process = emitEvent env CompileStart {target, debuggable = False, process, requestId}
 
 -- | Send a 'CompileEnd' event for a metadata or compile task that just finished, deriving the exit code,
 -- stderr content, and any exfiltrated result payload from the task's 'TaskResult' (see
@@ -91,7 +96,7 @@ emitTaskStart env requestId target = emitEvent env CompileStart {target, debugga
 -- carries the RTS memory stats a subprocess execute task's child reported, 'Nothing' for every other task kind.
 -- @noMain@ is 'True' only for an execute task whose module has no @main@ (see 'dispatchTask''s 'ExecuteModule'
 -- case), 'False' for every other call site.
-emitTaskEnd :: BuildEnv -> RequestId -> Target -> TaskResult String -> Maybe MemoryUsage -> Bool -> IO ()
+emitTaskEnd :: BuildEnv -> RequestId -> Target -> TaskResult String -> Maybe ProcessStats -> Bool -> IO ()
 emitTaskEnd env requestId target result stats noMain = do
   emitEvent env CompileEnd {
     target,
@@ -104,19 +109,20 @@ emitTaskEnd env requestId target result stats noMain = do
     result = case result of
       TaskSuccess mResultStr -> Text.unpack <$> mResultStr
       TaskFailed _ -> Nothing,
-    maxMemory = stats,
+    processStats = stats,
     noMain,
     requestId
   }
   emitBytecodeState env
 
 -- | Run an instrumented task: emits 'CompileStart' before and 'CompileEnd' after, deriving the target's
--- display text from the given unit\/module description.
-withTaskEvents :: BuildEnv -> Int -> Target -> IO (TaskResult String) -> IO (TaskResult String)
+-- display text from the given unit\/module description. Always an in-process task (metadata\/compile never run
+-- in a subprocess), so @process@ is always 'False' and @stats@ always 'Nothing'.
+withTaskEvents :: BuildEnv -> RequestId -> Target -> IO (TaskResult String) -> IO (TaskResult String)
 withTaskEvents env requestId target action = do
-  emitTaskStart env requestId target
+  emitTaskStart env requestId target False
   result <- action
-  emitTaskEnd env requestId target result
+  emitTaskEnd env requestId target result Nothing False
   pure result
 
 -- | Skip metadata for a unit whose Phase 0 analysis found no changes.
@@ -130,7 +136,7 @@ skipMetadata env name = do
 --
 -- Before compilation, assembles 'CachedDeps' from the 'BuildExt' module map
 -- and passes them to the worker for HPT pre-population.
-compile :: BuildExt -> BuildEnv -> Unit -> ModuleName -> Int -> IO (TaskResult String)
+compile :: BuildExt -> BuildEnv -> Unit -> ModuleName -> RequestId -> IO (TaskResult String)
 compile ext env unit modName requestId = do
   env.log.debugD ("Compile:" <+> O.text (Text.unpack unit.name.text) O.<> ":" O.<> ppr modName)
   logEvent env.events (ModuleCompiled unit.name modName)
@@ -148,7 +154,7 @@ compile ext env unit modName requestId = do
 -- The task's unit is resolved once here, so that the individual operations receive a 'Unit' rather
 -- than repeating the lookup.  Unit names that reach the scheduler without a matching project entry
 -- (they can be typed by the UI) fail their task with a diagnostic naming the unit.
-dispatchTask :: BuildEnv -> BuildExt -> Task TaskKey 'Resolved BuildStatus -> IO (TaskResult String)
+dispatchTask :: BuildEnv -> BuildExt -> Task TaskKey 'Resolved TaskValue -> IO (TaskResult String)
 dispatchTask env ext task =
   case Map.lookup unitName env.project.units of
     Nothing -> pure (TaskFailed ("Unit not found in project: " ++ Text.unpack unitName.text))
@@ -167,11 +173,23 @@ dispatchTask env ext task =
         withTaskEvents env requestId (moduleEventTarget name) (compile ext env unit name requestId)
       ExecuteModule _ name -> do
         requestId <- nextRequestId env
-        executeModuleTask env ext unit name requestId >>= \case
-          Nothing -> pure (TaskSuccess Nothing)
+        let
+          target = moduleEventTarget name
+          runExecute = case task.value.executor of
+            Just executorId -> executeModuleTaskExecutor env executorId unit name
+            Nothing -> (, Nothing) <$> executeModuleTask env ext unit name requestId Nothing
+        emitTaskStart env requestId target (isJust task.value.executor)
+        (mResult, stats) <- runExecute
+        for_ ((,) <$> task.value.executor <*> stats) (uncurry (recordExecutorStats env))
+        case mResult of
+          -- The module has no 'main': no execution ever took place, so the scheduler task still completes
+          -- successfully (see 'GhcServer.Build.Execute.executeModuleTask'), but the end event is tagged
+          -- 'noMain' so the UI can drop the row instead of showing it as a completed run.
+          Nothing -> do
+            emitTaskEnd env requestId target (TaskSuccess Nothing) stats True
+            pure (TaskSuccess Nothing)
           Just result -> do
-            emitTaskStart env requestId (moduleEventTarget name)
-            emitTaskEnd env requestId (moduleEventTarget name) result
+            emitTaskEnd env requestId target result stats False
             pure result
 
     moduleEventTarget name = TargetModule {key = HomeModule {unit = unitName, name = fromGhcModuleName name}}
@@ -186,7 +204,7 @@ computeResolutions ::
   BuildCache ->
   BuildEnv ->
   UnitName ->
-  SchedulerState TaskKey BuildStatus String BuildExt ->
+  SchedulerState TaskKey TaskValue String BuildExt ->
   ExceptT Text IO (Map ModuleKey ModuleInfo)
 computeResolutions cache env name _state =
   cache.loadUnit name >>= \case
@@ -201,20 +219,22 @@ computeResolutions cache env name _state =
 -- the unit's changed modules (Phase 0), the module-graph delta against the pre-refresh graph,
 -- and (for @--recompile@) the unit's entire module set; extends the current generation's stale
 -- closure by downstream reachability over the merged module graph; and derives resolutions
--- restricted to stale modules.  For all other completions the state is returned unchanged.
+-- restricted to stale modules.  If the unit's cache cannot be decoded, the completion is turned into a
+-- 'TaskFailed'.  For all other completions the result and extension state are returned unchanged, with no
+-- resolutions.
 propagateCompletion ::
   BuildCache ->
   BuildEnv ->
   TaskKey 'Resolved ->
   TaskResult String ->
-  SchedulerState TaskKey BuildStatus String BuildExt ->
-  IO (SchedulerState TaskKey BuildStatus String BuildExt)
-propagateCompletion cache env (MetaTask name) (TaskSuccess _) state =
+  SchedulerState TaskKey TaskValue String BuildExt ->
+  IO (Propagated TaskKey String BuildExt)
+propagateCompletion cache env (MetaTask name) (TaskSuccess payload) state =
   runExceptT (computeResolutions cache env name state) >>= \case
     Left err -> do
       let errS = Text.unpack err
       env.log.debug ("Cache decode failure during propagation: " ++ errS)
-      pure state {failures = Map.insert (MetaTask name) errS state.failures}
+      pure Propagated {result = TaskFailed errS, newExt = state.ext, newResolutions = Map.empty}
     Right newModules -> do
       diffs <- readMVar env.diff
       let
@@ -235,14 +255,18 @@ propagateCompletion cache env (MetaTask name) (TaskSuccess _) state =
           | state.ext.staleGen == state.generation = state.ext.stale
           | otherwise = Set.empty
         stale = staleClosure (seeds <> priorStale) merged
+        -- 'resolutionsFromModuleMap' recovers each execute task's @process@ flag from the
+        -- scheduler's own pending pool ('state.pending'), where 'GhcServer.Build.Classify.classifyBuildRequest'
+        -- stashed it (via 'GhcServer.Build.Schedule.executeTasksFromSources') at classification time -- it is
+        -- not re-derived here.
         newResolutions = resolutionsFromModuleMap stale state.ext.moduleMap newModules
         ext' = BuildExt {moduleMap = merged, stale, staleGen = state.generation}
       emitLog env.instrChan (Text.unpack name.text ++ ":propagate") "debug" $
         "gen=" ++ show state.generation
-          ++ " seeds=" ++ show (Set.toList seeds)
-          ++ " priorStale=" ++ show (Set.toList priorStale)
-          ++ " stale=" ++ show (Set.toList stale)
-          ++ " newResolutions=" ++ show (Map.keys newResolutions)
-      pure (addResolutions newResolutions state {ext = ext'})
-propagateCompletion _ _ _ _ state =
-  pure state
+        ++ " seeds=" ++ show (Set.toList seeds)
+        ++ " priorStale=" ++ show (Set.toList priorStale)
+        ++ " stale=" ++ show (Set.toList stale)
+        ++ " newResolutions=" ++ show (Map.keys newResolutions)
+      pure Propagated {result = TaskSuccess payload, newExt = ext', newResolutions}
+propagateCompletion _ _ _ result state =
+  pure Propagated {result, newExt = state.ext, newResolutions = Map.empty}

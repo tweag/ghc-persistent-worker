@@ -1,3 +1,5 @@
+{-# LANGUAGE CPP #-}
+
 -- | Unit tests for 'GhcServer.Build.Schedule' pure functions:
 -- 'resolveFromCachedUnit' and 'nodeDepsToTaskKeys'.
 module Test.ScheduleTest where
@@ -9,9 +11,11 @@ import Data.Set (Set)
 import qualified Data.Text as Text
 import GHC (ModuleName, mkModuleName, moduleNameString)
 import GHC.Unit.Module.Graph (ModNodeKeyWithUid (..), ModuleGraphNode (..), NodeKey (..))
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+import GHC.Unit.Module.Graph (ModuleNodeEdge, mkNormalEdge)
+#endif
 import GHC.Unit.Types (GenWithIsBoot (..), IsBootInterface (..), UnitId, stringToUnitId)
 import GhcServer.Build.Schedule (
-  BuildStatus (..),
   ModuleInfo (..),
   ModuleKey (..),
   Resolutions,
@@ -22,7 +26,7 @@ import GhcServer.Build.Schedule (
   )
 import Hedgehog (TestT, property, test, withTests, (===))
 import System.OsPath.Extra (toOsPath)
-import Test.Scheduler (Phase (..))
+import Test.Data.Scheduler (Phase (..))
 import Test.Tasty (DependencyType (..), TestName, TestTree, dependentTestGroup)
 import Test.Tasty.Hedgehog (testProperty)
 import Types.Api (UnitName (..))
@@ -118,7 +122,7 @@ runNodeDepsSpec spec = do
     nameMap = Map.fromList [(stringToUnitId uid, UnitName (Text.pack n)) | (uid, n) <- spec.unitIds]
     srcMap = Map.fromList
       [((stringToUnitId hm.uid, mkModuleName hm.modName), toOsPath hm.src) | hm <- spec.homeModules]
-    depKeys = [mkNodeKey uid m | (uid, m) <- spec.deps]
+    depKeys = [mkEdge (mkNodeKey uid m) | (uid, m) <- spec.deps]
     node = ModuleNode depKeys undefined
   spec.expected === nodeDepsToTaskKeys nameMap srcMap node
 
@@ -173,7 +177,7 @@ test_nodeDepsNotHome =
     let
       nameMap = Map.singleton (stringToUnitId "u0") (UnitName "u0")
       srcMap = Map.empty
-      node = ModuleNode [mkNodeKey "u0" "A"] undefined
+      node = ModuleNode [mkEdge (mkNodeKey "u0" "A")] undefined
     Set.empty === nodeDepsToTaskKeys nameMap srcMap node
 
 test_nodeDepsMultiUnit :: TestTree
@@ -231,7 +235,7 @@ mkPriorModule unitName modName src =
   )
 
 -- | Look up a resolved task in the resolutions map by pending key.
-lookupResolution :: String -> String -> Resolutions -> Maybe (TaskKey 'Resolved, BuildStatus, Set (TaskKey 'Pending))
+lookupResolution :: String -> String -> Resolutions -> Maybe (TaskKey 'Resolved, Set (TaskKey 'Pending))
 lookupResolution unit src =
   Map.lookup (PendingSource (UnitName (Text.pack unit)) (toOsPath src))
 
@@ -252,7 +256,7 @@ test_resolveCachedNoDeps =
     -- twice as many entries as there are modules.
     Map.size result === 2
     case lookupResolution "u0" "u0/A.hs" result of
-      Just (ResolvedModule name modName, BuildStatus {}, deps) -> do
+      Just (ResolvedModule name modName, deps) -> do
         name === UnitName "u0"
         moduleNameString modName === "A"
         deps === Set.empty
@@ -272,7 +276,7 @@ test_resolveCachedIntraDep =
     -- 2 modules x (compile + execute) entries each = 4.
     Map.size result === 4
     case lookupResolution "u0" "u0/B.hs" result of
-      Just (_, _, deps) -> deps === Set.singleton (pk "u0" "u0/A.hs")
+      Just (_, deps) -> deps === Set.singleton (pk "u0" "u0/A.hs")
       _ -> fail "expected resolution for B"
 
 test_resolveCachedCrossUnitDep :: TestTree
@@ -287,7 +291,7 @@ test_resolveCachedCrossUnitDep =
       }
       result = runResolve spec
     case lookupResolution "u1" "u1/B.hs" result of
-      Just (_, _, deps) -> deps === Set.singleton (pk "u0" "u0/A.hs")
+      Just (_, deps) -> deps === Set.singleton (pk "u0" "u0/A.hs")
       _ -> fail "expected resolution for B"
 
 test_resolveCachedExternalPkgIgnored :: TestTree
@@ -300,7 +304,7 @@ test_resolveCachedExternalPkgIgnored =
       }
       result = runResolve spec
     case lookupResolution "u0" "u0/A.hs" result of
-      Just (_, _, deps) -> deps === Set.empty
+      Just (_, deps) -> deps === Set.empty
       _ -> fail "expected resolution for A"
 
 test_resolveCachedMixedDeps :: TestTree
@@ -317,7 +321,7 @@ test_resolveCachedMixedDeps =
       }
       result = runResolve spec
     case lookupResolution "u1" "u1/B.hs" result of
-      Just (_, _, deps) -> deps === Set.fromList [pk "u1" "u1/A.hs", pk "u0" "u0/X.hs"]
+      Just (_, deps) -> deps === Set.fromList [pk "u1" "u1/A.hs", pk "u0" "u0/X.hs"]
       _ -> fail "expected resolution for B"
 
 test_resolveCachedFromBuildPlan :: TestTree
@@ -366,7 +370,7 @@ test_resolveCachedCrossUnitMissing =
       }
       result = runResolve spec
     case lookupResolution "u1" "u1/B.hs" result of
-      Just (_, _, deps) -> deps === Set.empty
+      Just (_, deps) -> deps === Set.empty
       _ -> fail "expected resolution for B"
 
 -- ---------------------------------------------------------------------------
@@ -395,3 +399,11 @@ test_schedule =
         , test_resolveCachedCrossUnitMissing
         ]
     ]
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+mkEdge :: NodeKey -> ModuleNodeEdge
+mkEdge = mkNormalEdge
+#else
+mkEdge :: NodeKey -> NodeKey
+mkEdge k = k
+#endif

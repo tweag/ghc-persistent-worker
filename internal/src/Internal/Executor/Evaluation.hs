@@ -68,6 +68,11 @@ evaluationTarget moduleTarget expression = \case
 evaluateModule :: MVar WorkerState -> ModuleEvaluation -> IO EvaluationResult
 evaluateModule state task = do
   logger <- newLogger <$> newLog Nothing
+  evaluateModuleWith logger state task
+
+-- | Evaluate a module task with the given logger, whose messages are returned in the result.
+evaluateModuleWith :: Logger -> MVar WorkerState -> ModuleEvaluation -> IO EvaluationResult
+evaluateModuleWith logger state task = do
   let env = Env {log = logger, state, args = task.args}
   logger.setTarget (evaluationTarget task.target task.expression task.args.evalTargetName)
   evaluationResultFromLogger logger . Right =<< evaluateDirectly env task

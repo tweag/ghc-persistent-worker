@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | End-to-end tests for the standalone GHC server build pipeline.
+
+-- | End-to-end tests for the GHC server build pipeline.
 --
 -- Creates synthetic multi-unit projects in temporary directories and builds
 -- them under various scheduling scenarios.
@@ -35,8 +36,10 @@ import GhcServer.Build (
   stopBuild,
   )
 import GhcServer.Build.Execute (executeModuleTask)
+import GhcServer.Build.Propagate (propagateCompletion)
 import GhcServer.Build.Schedule (TaskKey (..), emptyBuildExt)
 import GhcServer.Cache (cacheExists)
+import GhcServer.Data.BuildCache (BuildCache (..))
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.BuildEvent (BuildEvent (..), BuildEvents, newBuildEvents, readEvents)
 import GhcServer.Data.Request (ScheduleRequest (..), UnitRequest (..))
@@ -52,12 +55,16 @@ import System.IO.Temp (createTempDirectory, getCanonicalTemporaryDirectory)
 import System.OsPath (OsPath)
 import System.OsPath.Extra (toOsPath)
 import System.Timeout (timeout)
-import Test.Scheduler (SchedulerDecision (..), TaskResult (..))
+import Test.Data.Scheduler (SchedulerDecision (..), SchedulerState (..), TaskResult (..))
+import Test.Scheduler (applyPropagated)
+import Test.Scheduler.Decision (evalTraced)
+import Test.Scheduler.State (initialSchedulerState)
 import Test.Tasty (DependencyType (..), TestName, TestTree, dependentTestGroup, withResource)
 import Test.Tasty.Hedgehog (testProperty)
 import Types.Api qualified as Api
 import Types.Api (TaskTrigger (..), UnitName (..))
 import Types.Args (emptyArgs)
+import Types.Settings (defaultSettings)
 import Types.State (WorkerState (..))
 import Types.Executors.State (newExecutorsState)
 import Types.State.Make (MakeState (..))
@@ -162,9 +169,9 @@ timedBuild action =
 -- | Run a fresh build with the given steps and explicit @recompile@\/@rebuild@ flags.
 runFreshWith :: MonadIO m => Bool -> Bool -> TestProject -> Steps -> m (BuildResult, [BuildEvent])
 runFreshWith recompile rebuild tp steps = liftIO $ timedBuild do
-  stateVar <- newBuildState
+  stateVar <- newBuildState defaultSettings
   (env, events) <- newBuildEnv tp stateVar
-  result <- runBuild 4 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild}
+  result <- runBuild 4 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild, executor = Nothing}
   evs <- readEvents events
   pure (result, evs)
 
@@ -192,7 +199,7 @@ timedStop cb = timedBuild (stopBuild cb)
 -- compilation events that resulted from them.
 newTestBuild :: MonadIO m => TestProject -> m (Build, BuildEvents, IORef [SchedulerDecision TaskKey])
 newTestBuild tp = liftIO do
-  stateVar <- newBuildState
+  stateVar <- newBuildState defaultSettings
   (env, events) <- newBuildEnv tp stateVar
   decisionsRef <- newIORef []
   cb <- newBuild (\ decision -> atomicModifyIORef' decisionsRef \ ds -> (decision : ds, ())) 4 testTaskTimeout env
@@ -209,9 +216,9 @@ runFreshWithEvents = runFreshWithEvents' False False
 -- | 'runFreshWithEvents' with explicit @recompile@\/@rebuild@ flags.
 runFreshWithEvents' :: MonadIO m => Bool -> Bool -> TestProject -> Steps -> m (BuildResult, [BuildEvent])
 runFreshWithEvents' recompile rebuild tp steps = liftIO $ timedBuild do
-  stateVar <- newBuildState
+  stateVar <- newBuildState defaultSettings
   (env, events) <- newBuildEnv tp stateVar
-  result <- runBuild 1 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild}
+  result <- runBuild 1 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild, executor = Nothing}
   evs <- readEvents events
   pure (result, evs)
 
@@ -223,9 +230,9 @@ runFreshWithState = runFreshWithState' False False
 -- | 'runFreshWithState' with explicit @recompile@\/@rebuild@ flags.
 runFreshWithState' :: MonadIO m => Bool -> Bool -> TestProject -> Steps -> m (BuildResult, [BuildEvent], MVar WorkerState)
 runFreshWithState' recompile rebuild tp steps = liftIO $ timedBuild do
-  stateVar <- newBuildState
+  stateVar <- newBuildState defaultSettings
   (env, events) <- newBuildEnv tp stateVar
-  result <- runBuild 1 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild}
+  result <- runBuild 1 testTaskTimeout env ScheduleRequest {steps, recompile, rebuild, executor = Nothing}
   evs <- readEvents events
   pure (result, evs, stateVar)
 
@@ -329,6 +336,8 @@ prettyBuildResult label result =
     ++ ["    " ++ Text.unpack u.text ++ ": " ++ msg | (u, msg) <- result.metadataErrors]
     ++ ["  compile errors:"]
     ++ ["    " ++ Text.unpack u.text ++ ":" ++ show modName ++ ": " ++ msg | (u, modName, msg) <- result.compileErrors]
+    ++ ["  execute errors:"]
+    ++ ["    " ++ Text.unpack u.text ++ ":" ++ show modName ++ ": " ++ msg | (u, modName, msg) <- result.executeErrors]
 
 assertSuccess :: HasCallStack => String -> BuildResult -> TestT IO ()
 assertSuccess label result =
@@ -915,11 +924,11 @@ test_pendingThenEnable =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitMetadata)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result <- liftIO (timedStop cb)
     events <- liftIO (readEvents evRef)
@@ -933,7 +942,7 @@ test_metadataOnlyLeavesTasksPending =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitMetadata)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result <- liftIO (timedStop cb)
     events <- liftIO (readEvents evRef)
@@ -947,11 +956,11 @@ test_enabledNotDowngraded =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit1", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitMetadata)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result <- liftIO (timedStop cb)
     events <- liftIO (readEvents evRef)
@@ -1004,15 +1013,15 @@ test_multiBatch =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit3", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit1", UnitAll), (UnitName "unit2", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result <- liftIO (timedStop cb)
     events <- liftIO (readEvents evRef)
@@ -1023,10 +1032,10 @@ test_redundantBatch :: TestTree
 test_redundantBatch =
   smallTest "redundant batch for completed units" \ tp -> do
     (cb, _, _) <- newTestBuild tp
-    liftIO $ scheduleBatch cb ScheduleRequest {steps = [], recompile = False, rebuild = False}
+    liftIO $ scheduleBatch cb ScheduleRequest {steps = [], recompile = False, rebuild = False, executor = Nothing}
     result1 <- liftIO (awaitBuild cb)
     assertSuccess "first batch" result1
-    liftIO $ scheduleBatch cb ScheduleRequest {steps = [], recompile = False, rebuild = False}
+    liftIO $ scheduleBatch cb ScheduleRequest {steps = [], recompile = False, rebuild = False, executor = Nothing}
     result2 <- liftIO (awaitBuild cb)
     assertSuccess "redundant batch" result2
     liftIO (cancel cb.thread)
@@ -1055,7 +1064,7 @@ test_repeatedRootBuildNoRecompile =
     let
       moduleRequest unit modName = ScheduleRequest {
         steps = [(UnitName (Text.pack unit), UnitModules [ClientModule (Text.pack modName)])],
-        recompile = False, rebuild = False
+        recompile = False, rebuild = False, executor = Nothing
       }
       rootBuild :: [ScheduleRequest]
       rootBuild = [
@@ -1081,7 +1090,7 @@ test_repeatedModuleRequestNoRecompile =
     (cb, evRef, _decisions) <- newTestBuild tp
     let request = ScheduleRequest {
           steps = [(UnitName "unit0", UnitModules [ClientModule "A0"])],
-          recompile = False, rebuild = False
+          recompile = False, rebuild = False, executor = Nothing
         }
     liftIO $ scheduleBatch cb request
     result1 <- liftIO (awaitBuild cb)
@@ -1105,13 +1114,13 @@ test_stateAccumulation =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result1 <- liftIO (awaitBuild cb)
     assertSuccess "batch 1" result1
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit1", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result2 <- liftIO (timedStop cb)
     assertSuccess "batch 2" result2
@@ -1129,11 +1138,11 @@ test_multiBatchWithCache =
     (cb, evRef, _decisions) <- newTestBuild tp
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit0", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     liftIO $ scheduleBatch cb ScheduleRequest {
       steps = [(UnitName "unit2", UnitAll), (UnitName "unit3", UnitAll)],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result2 <- liftIO (timedStop cb)
     events2 <- liftIO (readEvents evRef)
@@ -1578,11 +1587,11 @@ test_executeAfterCompile =
   execProjectTest "execute module after plain compile succeeds" \ tp -> do
     (result, _) <- runFreshAll tp
     assertSuccess "compile" result
-    stateVar <- liftIO newBuildState
+    stateVar <- liftIO (newBuildState defaultSettings)
     (buildEnv, _) <- liftIO (newBuildEnv tp stateVar)
     let name = UnitName "unit0"
     unit <- buildEnvUnit buildEnv name
-    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "Main") 0)
+    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "Main") 0 Nothing)
     annotate ("executeModuleTask result: " ++ show mresult)
     case mresult of
       Just (TaskSuccess Nothing) -> pure ()
@@ -1615,11 +1624,11 @@ test_executeStringMain =
   execStringProjectTest "execute module with main :: IO String succeeds" \ tp -> do
     (result, _) <- runFreshAll tp
     assertSuccess "compile" result
-    stateVar <- liftIO newBuildState
+    stateVar <- liftIO (newBuildState defaultSettings)
     (buildEnv, _) <- liftIO (newBuildEnv tp stateVar)
     let name = UnitName "unit0"
     unit <- buildEnvUnit buildEnv name
-    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "Main") 0)
+    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "Main") 0 Nothing)
     annotate ("executeModuleTask result: " ++ show mresult)
     case mresult of
       Just (TaskSuccess (Just "hello from IO String main")) -> pure ()
@@ -1641,11 +1650,11 @@ test_executeNonexistentModuleFails =
   execProjectTest "execute nonexistent module surfaces a failure, not a silent skip" \ tp -> do
     (result, _) <- runFreshAll tp
     assertSuccess "compile" result
-    stateVar <- liftIO newBuildState
+    stateVar <- liftIO (newBuildState defaultSettings)
     (buildEnv, _) <- liftIO (newBuildEnv tp stateVar)
     let name = UnitName "unit0"
     unit <- buildEnvUnit buildEnv name
-    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "DoesNotExist") 0)
+    mresult <- liftIO (executeModuleTask buildEnv emptyBuildExt unit (mkModuleName "DoesNotExist") 0 Nothing)
     annotate ("executeModuleTask result: " ++ show mresult)
     case mresult of
       Just (TaskFailed _) -> pure ()
@@ -1757,7 +1766,7 @@ persistentBatch cb evRef = do
   before <- liftIO (readEvents evRef)
   liftIO $ scheduleBatch cb ScheduleRequest {
     steps = [(UnitName "unit0", UnitAll), (UnitName "unit1", UnitAll)],
-    recompile = False, rebuild = False
+    recompile = False, rebuild = False, executor = Nothing
   }
   result <- liftIO (awaitBuild cb)
   after <- liftIO (readEvents evRef)
@@ -1832,7 +1841,7 @@ test_concurrentOverlappingRequests =
         [ (UnitName "unit0", UnitModules [ClientModule "A", ClientModule "B"])
         , (UnitName "unit1", UnitModules [ClientModule "D"])
         ],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     -- Submitted immediately, without awaiting the request above. Overlaps on unit0:B, and
     -- additionally targets unit0:C and unit1:E, which the first request did not.
@@ -1841,7 +1850,7 @@ test_concurrentOverlappingRequests =
         [ (UnitName "unit0", UnitModules [ClientModule "B", ClientModule "C"])
         , (UnitName "unit1", UnitModules [ClientModule "E"])
         ],
-      recompile = False, rebuild = False
+      recompile = False, rebuild = False, executor = Nothing
     }
     result <- liftIO (timedStop cb)
     events <- liftIO (readEvents evRef)
@@ -1901,6 +1910,24 @@ test_failedTaskNotRetried =
     diff "unit1:E" elem (decisionSkipped batch2)
     liftIO (cancel cb.thread)
 
+-- | Regression test: a cache decode failure found while propagating a successful metadata completion must still
+-- be visible in the scheduler's 'failures' once the completion has been recorded.
+--
+-- The scheduler records the result returned by 'propagateCompletion', and recording a success clears the task's
+-- entry in 'failures'. The failure therefore has to be reported as the propagated result.
+test_propagateDecodeFailureSurvives :: TestTree
+test_propagateDecodeFailureSurvives =
+  execProjectTest "cache decode failure during propagation is not erased by recording the completion" \ tp -> do
+    stateVar <- liftIO (newBuildState defaultSettings)
+    (buildEnv, _) <- liftIO (newBuildEnv tp stateVar)
+    let
+      key = MetaTask (UnitName "unit0")
+      missingCache = BuildCache {unitCached = \ _ -> pure False, loadUnit = \ _ -> pure Nothing}
+    propagated <-
+      liftIO (propagateCompletion missingCache buildEnv key (TaskSuccess Nothing) (initialSchedulerState emptyBuildExt))
+    let recorded = evalTraced (applyPropagated key propagated (initialSchedulerState emptyBuildExt))
+    diff (Map.member key recorded.failures) (==) True
+
 test_persistentSessions :: TestTree
 test_persistentSessions =
   dependentTestGroup "Persistent scheduler sessions" AllFinish
@@ -1925,6 +1952,7 @@ test_serverBuild =
     , test_incrementalRecompilation
     , test_persistentSessions
     , test_executeModule
+    , test_propagateDecodeFailureSurvives
     , test_uiRebuildRace
     ]
 

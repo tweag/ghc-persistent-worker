@@ -36,7 +36,6 @@ import Test.Tasty.Hedgehog (testProperty)
 import Types.Api (UnitName (..))
 import Types.Args (emptyArgs)
 import Types.Settings (defaultSettings)
-import Types.Executors.State (newExecutorsState)
 
 -- ---------------------------------------------------------------------------
 -- Cabal project helpers
@@ -69,7 +68,7 @@ cabalProjectTest dirName create name body =
 -- | Run a fresh build with the given schedule steps.
 runCabalFresh :: TestProject -> [(UnitName, UnitRequest)] -> IO ([BuildEvent], BuildResult)
 runCabalFresh tp steps = timedBuild do
-  stateVar <- newBuildState
+  stateVar <- newBuildState defaultSettings
   log <- newLogger False
   events <- newBuildEvents
   diffMVar <- newMVar Map.empty
@@ -89,9 +88,9 @@ runCabalFresh tp steps = timedBuild do
         diff = diffMVar,
         extDepsDb,
         requestIdCounter,
-        executors
+        executorRts = []
       }
-  result <- runBuild 4 testTaskTimeout env ScheduleRequest {steps, recompile = False, rebuild = False}
+  result <- runBuild 4 testTaskTimeout env ScheduleRequest {steps, recompile = False, rebuild = False, executor = Nothing}
   evs <- readEvents events
   pure (evs, result)
 

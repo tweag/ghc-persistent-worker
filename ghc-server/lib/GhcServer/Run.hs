@@ -5,18 +5,26 @@ module GhcServer.Run where
 
 import Common.Grpc (runGrpcServer)
 import Control.Applicative (many, optional, (<|>))
+import Control.Exception (finally)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
+import Data.Bifunctor (first)
+import Data.Text (pack, unpack)
+import GhcServer.Executor.Child (runExecutor)
+import Internal.Executor.PayloadArena (payloadSegmentPath, removeSegment)
+import GhcServer.Build.ProcessChild (runProcessEval)
 import GhcServer.Cabal.Setup (cabalSetup)
 import GhcServer.Data.Config (ServerConfig (..))
+import GhcServer.Evaluate.ProcessEval (ProcessEvalOptions (..))
+import GhcServer.GbcTransport (GbcTransportOptions (..), runGbcTransport)
 import GhcServer.Grpc (serverMethods)
 import GhcServer.Handler (serverContext)
+import GhcServer.Optparse (readPath)
 import GhcServer.Path (socketDirName, socketPath)
 import GhcWorker.Run (ExecutorOptions, executorParser)
 import Options.Applicative (
   Parser,
   ParserInfo,
-  argument,
   auto,
   command,
   eitherReader,
@@ -31,8 +39,8 @@ import Options.Applicative (
   option,
   progDesc,
   short,
-  str,
   strArgument,
+  strOption,
   subparser,
   switch,
   value,
@@ -43,11 +51,12 @@ import System.Directory.OsPath (canonicalizePath, createDirectoryIfMissing, getC
 import System.Exit (die)
 import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
 import System.OsPath (OsPath, (</>))
-import System.OsPath.Extra (fromOsPath, toOsPath)
-import Types.FeatureFlags (FeatureFlag (..), FeatureFlags (..), defaultFeatureFlags, parseByteSize)
+import System.OsPath.Extra (fromOsPath)
+import Types.FeatureFlags (parseFeatureFlag)
+import Types.Settings (Settings (..), defaultSettings, parseByteSize, setFeature)
 
 -- | Parser for runtime feature flags.
-featureFlagsParser :: Parser FeatureFlags
+featureFlagsParser :: Parser Settings
 featureFlagsParser =
   (\ flags maxBytecode -> flags {lazyByteCodeCacheLimit = maxBytecode}) <$> flagsParser <*> maxBytecodeParser
   where
@@ -58,27 +67,13 @@ featureFlagsParser =
         (option (flagOption False) (long "disable" <> metavar "FEATURE" <> help "Disable an optional feature"))
         )
 
-    applyFlags =
-      flip foldl' defaultFeatureFlags \ flags -> \case
-        (fixedNodesCache, FeatureFixedNodesCache) -> flags {fixedNodesCache}
-        (flagParser, FeatureFlagParser) -> flags {flagParser}
-        (concurrentInitUnits, FeatureConcurrentInitUnits) -> flags {concurrentInitUnits}
-        (incrementalBuildPlan, FeatureIncrementalBuildPlan) -> flags {incrementalBuildPlan}
-        (lazyByteCode, FeatureLazyByteCode) -> flags {lazyByteCode}
-        (instrument, FeatureInstrument) -> flags {instrument}
+    applyFlags = flip foldr defaultSettings (uncurry setFeature)
 
     flagOption v = do
-      flag <- eitherReader \case
-        "fixed-nodes-cache" -> Right FeatureFixedNodesCache
-        "flag-parser" -> Right FeatureFlagParser
-        "concurrent-init-units" -> Right FeatureConcurrentInitUnits
-        "incremental-build-plan" -> Right FeatureIncrementalBuildPlan
-        "lazy-byte-code" -> Right FeatureLazyByteCode
-        "instrument" -> Right FeatureInstrument
-        flag -> Left ("Invalid feature flag: " ++ flag)
-      pure (v, flag)
+      flag <- eitherReader (first unpack . parseFeatureFlag . pack)
+      pure (flag, v)
 
--- | Parser for '--max-bytecode', bounding the lazily-loaded bytecode cache (see 'FeatureFlags.lazyByteCodeCacheLimit').
+-- | Parser for '--max-bytecode', bounding the lazily-loaded bytecode cache (see 'Settings.lazyByteCodeCacheLimit').
 maxBytecodeParser :: Parser (Maybe Int)
 maxBytecodeParser =
   optional (
@@ -96,7 +91,7 @@ data ExecMode =
   |
   ExecEvaluate ProcessEvalOptions
   |
-  ExecExecutor ExecutorOptions
+  ExecExecutor OsPath
   |
   ExecGbcTransport GbcTransportOptions
   deriving stock (Show)
@@ -105,22 +100,29 @@ data ExecMode =
 -- explicitly (see 'resolveServerConfig').
 data RawServerConfig =
   RawServerConfig {
-    projectRootArg :: Maybe OsPath,
+    projectRoot :: Maybe OsPath,
     maxJobs :: Int,
     verbose :: Bool,
     jsonConfig :: Bool,
-    features :: FeatureFlags
+    settings :: Settings,
+    executorRts :: [String]
   }
   deriving stock (Show)
 
 -- | CLI argument parser for the server.
 serverConfigParser :: Parser RawServerConfig
 serverConfigParser = do
-  projectRootArg <- optional (argument (toOsPath <$> str) (metavar "PROJECT_ROOT" <> help "Path to the project root directory (defaults to the current directory)"))
+  projectRoot <- optional (option readPath (long "root" <> metavar "PROJECT_ROOT" <> help "Path to the project directory"))
   maxJobs <- option auto (long "jobs" <> short 'j' <> metavar "N" <> help "Maximum concurrent jobs" <> value 4)
   verbose <- switch (long "verbose" <> short 'v' <> help "Print the build log on success")
   jsonConfig <- switch (long "json-config" <> help "Force unit.json-based project discovery even if a .cabal file is present")
-  features <- featureFlagsParser
+  settings <- featureFlagsParser
+  executorRts <- words <$> strOption (
+    long "executor-rts"
+    <> metavar "OPTS"
+    <> help "RTS options for persistent executor subprocesses, separated by spaces"
+    <> value "-N -A16M"
+    )
   pure RawServerConfig {..}
 
 -- | Resolve a 'RawServerConfig' into a 'ServerConfig', defaulting the project root to the current directory when
@@ -134,13 +136,14 @@ resolveServerConfig raw = do
   -- for the same file, causing cache entries written by one invocation to silently fail to resolve pending
   -- compile tasks submitted to another -- such an unresolved pending task is never promoted, dispatched, or
   -- reported as a failure, so the request completes as a silent, incorrect "success".
-  projectRoot <- maybe getCurrentDirectory pure raw.projectRootArg >>= canonicalizePath
+  projectRoot <- canonicalizePath =<< maybe getCurrentDirectory pure raw.projectRoot
   pure ServerConfig {
     projectRoot,
     maxJobs = raw.maxJobs,
     verbose = raw.verbose,
     jsonConfig = raw.jsonConfig,
-    features = raw.features
+    settings = raw.settings,
+    executorRts = raw.executorRts
   }
 
 cabalSetupInfo :: ParserInfo ExecMode
@@ -158,7 +161,9 @@ evaluateInfo =
 
 executorInfo :: ParserInfo ExecMode
 executorInfo =
-  ExecExecutor <$> info (executorParser <**> helper) (progDesc "Run a persistent executor serving execute tasks until stdin closes")
+  ExecExecutor <$> info parser (progDesc "Run a persistent executor serving execute tasks until stdin closes")
+  where
+    parser = option readPath (long "socket" <> metavar "PATH" <> help "Unix socket to serve the executor on")
 
 gbcTransportInfo :: ParserInfo ExecMode
 gbcTransportInfo =
@@ -174,17 +179,26 @@ gbcTransportInfo =
 
 execModeParser :: Parser ExecMode
 execModeParser =
-  (ExecCabalSetup <$> cabalSetupParser)
+  subparser (
+    command "act-as-setup" cabalSetupInfo
+    <> command "eval" evaluateInfo
+    <> command "executor" executorInfo
+    <> command "gbc-transport" gbcTransportInfo
+    )
   <|>
   (ExecServer <$> serverConfigParser)
 
 serverParserInfo :: ParserInfo ExecMode
 serverParserInfo =
-  info (execModeParser <**> helper)
-    (fullDesc <> progDesc "Standalone GHC build server" <> header "ghc-server")
+  info (execModeParser <**> helper) (fullDesc <> progDesc "GHC build server" <> header "ghc-server")
 
 -- | Run the server: parse CLI args, start the single gRPC service ('GhcServer.Grpc.serverMethods') on a Unix
 -- socket.
+--
+-- Checks for 'GhcServer.Build.Process.evalProcessFlag' before running the normal 'optparse-applicative' parser:
+-- a self-relaunched execute-task child process (see 'GhcServer.Build.Process') is a distinct, much simpler
+-- entry point that never starts the gRPC server, so it must be dispatched before argument parsing that assumes
+-- a 'RawServerConfig' shape.
 runServer :: IO ()
 runServer = do
   hSetBuffering stdout LineBuffering
@@ -193,7 +207,7 @@ runServer = do
     ExecServer raw -> either die pure =<< runExceptT (server =<< lift (resolveServerConfig raw))
     ExecCabalSetup cabalArgs -> cabalSetup cabalArgs
     ExecEvaluate options -> runProcessEval options
-    ExecExecutor options -> runExecutor options
+    ExecExecutor socket -> runExecutor socket
     ExecGbcTransport options -> runGbcTransport options
   where
     server :: ServerConfig -> ExceptT String IO ()
@@ -203,4 +217,4 @@ runServer = do
         createDirectoryIfMissing True (config.projectRoot </> socketDirName)
         ctx <- serverContext config
         hPutStrLn stderr ("Starting ghc-server on " ++ fromOsPath socket)
-        runGrpcServer socket (serverMethods ctx)
+        runGrpcServer socket (serverMethods ctx) `finally` (removeSegment =<< payloadSegmentPath)

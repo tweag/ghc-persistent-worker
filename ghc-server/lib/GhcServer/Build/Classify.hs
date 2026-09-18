@@ -18,13 +18,7 @@ import Data.Set (Set)
 import qualified Data.Text as Text
 import GHC (ModuleName)
 import GhcServer.Build.Diff (UnitDiff (..), computeUnitDiff)
-import GhcServer.Build.Schedule (
-  BuildStatus,
-  TaskKey (..),
-  compileTasksFromSources,
-  executeTasksFromSources,
-  metadataTasks,
-  )
+import GhcServer.Build.Schedule (TaskKey (..), TaskValue, compileTasksFromSources, executeTasksFromSources, metadataTasks)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.Request (
   EffectiveUnit (..),
@@ -33,12 +27,13 @@ import GhcServer.Data.Request (
   UnitRequest (..),
   UnitScope (..),
   isCompileRequest,
+  selectExecutor,
   )
 import GhcServer.Data.Unit (ClientModule, Project (..), Unit (..), clientModuleName, unitSources)
 import GhcServer.Log (emitLog)
 import System.OsPath (OsPath)
 import System.OsPath.Extra (fromOsPath)
-import Test.Scheduler (Phase (..), Task (..))
+import Test.Data.Scheduler (Phase (..), Task (..))
 import Types.Api (UnitName (..))
 
 -- | Determine the effective request for each unit, expanding an empty 'ScheduleRequest'
@@ -93,7 +88,7 @@ effectiveRequests project request
 classifyBuildRequest ::
   BuildEnv ->
   ScheduleRequest ->
-  IO ([Task TaskKey 'Resolved BuildStatus], [Task TaskKey 'Pending BuildStatus])
+  IO ([Task TaskKey 'Resolved TaskValue], [Task TaskKey 'Pending TaskValue])
 classifyBuildRequest env request = do
   diffs <- Map.fromList <$> traverse unitDiff reqs.resolved
   modifyMVar_ env.diff (pure . Map.union diffs)
@@ -154,10 +149,15 @@ classifyBuildRequest env request = do
 
     -- | Execute tasks are only produced for units explicitly requested with 'UnitExecute'\/
     -- 'UnitExecuteModules' -- implicit transitive deps and other request kinds never trigger execution.
+    -- @request.executor@ is resolved for the unit and passed to 'executeTasksFromSources', which stores it as the pending
+    -- execute task's own value -- these branches are the only place execute tasks are created, so no
+    -- scope-based gating of the flag is needed here (unlike compile-task enabling above).
     unitExecuteTasks eu = case eu.scope of
-      Explicit UnitExecute -> executeTasksFromSources eu.unit.name (unitSources eu.unit)
-      Explicit (UnitExecuteModules mods) -> executeTasksFromSources eu.unit.name (selectedSources eu.unit mods)
+      Explicit UnitExecute -> executeTasksFromSources eu.unit.name (unitExecutor eu) (unitSources eu.unit)
+      Explicit (UnitExecuteModules mods) -> executeTasksFromSources eu.unit.name (unitExecutor eu) (selectedSources eu.unit mods)
       _ -> []
+
+    unitExecutor eu = selectExecutor eu.unit.name <$> request.executor
 
 -- | The source files of the unit's modules whose names the client selected.
 --
@@ -173,14 +173,17 @@ selectedSources unit mods =
 collectBuildResult :: Map (TaskKey 'Resolved) String -> BuildResult
 collectBuildResult failures =
   BuildResult {
-    success = null metaErrs && null compErrs,
+    success = null metaErrs && null compErrs && null execErrs,
     metadataErrors = metaErrs,
-    compileErrors = compErrs
+    compileErrors = compErrs,
+    executeErrors = execErrs
   }
   where
     metaErrs = [(name, msg) | (MetaTask name, msg) <- Map.toList failures]
 
     compErrs = [(name, modName, msg) | (ResolvedModule name modName, msg) <- Map.toList failures]
+
+    execErrs = [(name, modName, msg) | (ExecuteModule name modName, msg) <- Map.toList failures]
 
 -- | Compute the transitive closure of unit dependencies from a set of root unit names.
 transitiveDeps :: Project -> [UnitName] -> Set UnitName
@@ -198,6 +201,7 @@ data BuildResult =
   BuildResult {
     success :: Bool,
     metadataErrors :: [(UnitName, String)],
-    compileErrors :: [(UnitName, ModuleName, String)]
+    compileErrors :: [(UnitName, ModuleName, String)],
+    executeErrors :: [(UnitName, ModuleName, String)]
   }
   deriving stock (Show)

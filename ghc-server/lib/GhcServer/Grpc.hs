@@ -17,8 +17,9 @@ import qualified Data.Text as Text
 import Data.Text (pack)
 import GHC (moduleNameString)
 import GhcServer.Build (Build (..), awaitBuild, scheduleBatch)
+import GhcServer.Executors.Manage (terminateExecutor)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
-import GhcServer.Data.Request (ScheduleRequest (..), UnitRequest (..))
+import GhcServer.Data.Request (ExecutorSelection (..), ScheduleRequest (..), UnitRequest (..))
 import GhcServer.Data.Unit (ClientModule (..), Project (..), Unit (..))
 import GhcServer.Handler (ServerContext (..), executeCommand, runClean)
 import GhcServer.Log (emitEvent)
@@ -43,14 +44,17 @@ import Types.Api (
   UnitName (..),
   UnitSummary (..),
   )
-import Types.State (WorkerState)
+import Types.Settings (Settings (..))
+import Types.State (WorkerState (settings))
 
 -- | Build a snapshot of the project's units and modules for the instrument UI's task tree, from the units
--- discovered at server startup (source file basenames as module names, no compilation required).
-projectStructureEvent :: Project -> Event
-projectStructureEvent project =
+-- discovered at server startup (source file basenames as module names, no compilation required), alongside the
+-- currently active feature flags.
+projectStructureEvent :: Project -> Settings -> Event
+projectStructureEvent project settings =
   ProjectStructure {
-    units = [UnitSummary {name, modules = [ModuleName (Text.pack (moduleNameString m)) | (m, _) <- unit.modules]} | (name, unit) <- Map.toList project.units]
+    units = [UnitSummary {name, modules = [ModuleName (Text.pack (moduleNameString m)) | (m, _) <- unit.modules]} | (name, unit) <- Map.toList project.units],
+    settings
   }
 
 -- | Implementation of the 'Events' RPC: streams instrumentation data pulled from the server's shared event
@@ -69,9 +73,9 @@ events ::
   IO ()
 events _ _ Nothing callback = callback NoNextElem
 events project stateVar (Just chan) callback = do
-  callback $ NextElem $
-    defMessage & Fields.payload .~ toStrict (Binary.encode (projectStructureEvent project))
   state <- readMVar stateVar
+  callback $ NextElem $
+    defMessage & Fields.payload .~ toStrict (Binary.encode (projectStructureEvent project state.settings))
   stats <- Worker.mkStats state
   callback $ NextElem $
     defMessage & Fields.payload .~ toStrict (Binary.encode stats)
@@ -93,12 +97,12 @@ targetToUnitRequest project = \cases
     unitRequest = \case
       Metadata -> UnitMetadata
       TaskKind.Build {} -> UnitAll
-      Execute -> UnitExecute
+      Execute {} -> UnitExecute
 
     moduleRequest name = \case
       Metadata -> UnitMetadata
       TaskKind.Build {} -> UnitModules [ClientModule (coerce name)]
-      Execute -> UnitExecute
+      Execute {} -> UnitExecute
 
 triggerTask ::
   Maybe (Chan Event) ->
@@ -120,9 +124,9 @@ triggerTask mchan build project TaskTrigger {target, task} = do
     steps = targetToUnitRequest project target task
 
     request = case task of
-      TaskKind.Metadata -> ScheduleRequest {steps, recompile = False, rebuild = False}
-      TaskKind.Build rebuild -> ScheduleRequest {steps, recompile = rebuild, rebuild}
-      Execute -> ScheduleRequest {steps = map toExecuteStep steps, recompile = False, rebuild = False}
+      TaskKind.Metadata -> ScheduleRequest {steps, recompile = False, rebuild = False, executor = Nothing}
+      TaskKind.Build rebuild -> ScheduleRequest {steps, recompile = rebuild, rebuild, executor = Nothing}
+      Execute {executor} -> ScheduleRequest {steps = map toExecuteStep steps, recompile = False, rebuild = False, executor = ExecutorNamed <$> executor}
 
     toExecuteStep (name, unitReq) = (name, executeVariant unitReq)
 
@@ -150,6 +154,8 @@ runCommand mchan build env project = \case
     for_ mchan (Worker.pushBytecodeState env.stateVar)
     pure (ApiSuccess ())
   Clean target -> runClean build env target
+  ToggleFeature {feature} -> ApiSuccess () <$ Worker.toggleFeature env.stateVar feature
+  TerminateExecutor {executor} -> ApiSuccess () <$ terminateExecutor env executor
 
 -- | Implementation of the unified 'Api' RPC: JSON-decodes the 'Command' from the request 'GS.Json'\'s
 -- @payload@ field, runs it via the supplied dispatcher, and JSON-encodes the resulting 'Response'

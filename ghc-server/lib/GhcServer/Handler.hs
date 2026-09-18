@@ -8,7 +8,6 @@ import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (SomeException (..), displayException, fromException, try)
 import Control.Monad (filterM, join, when)
 import Control.Monad.Extra (whenMaybe)
-import Data.Functor ((<&>))
 import Data.IORef (newIORef)
 import Data.Int (Int32)
 import qualified Data.Map.Strict as Map
@@ -19,13 +18,15 @@ import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8Lenient)
 import GHC (ModuleName, mkModuleName, moduleNameString)
 import GhcServer.Build (Build (..), BuildResult (..), awaitBuild, newBuild, newBuildState, scheduleBatch)
-import GhcServer.Build.Schedule (BuildExt (..), BuildStatus, ModuleKey (..), TaskKey (..), emptyBuildExt, taskUnit)
+import GhcServer.Build.Schedule (BuildExt (..), ModuleKey (..), TaskKey (..), TaskValue, emptyBuildExt, taskUnit)
 import GhcServer.Cabal (discoverCabalProject, findCabalFile)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.BuildEvent (newBuildEvents)
 import GhcServer.Data.Config (ServerConfig (..))
 import qualified GhcServer.Data.Request as Request
-import GhcServer.Data.Request (ScheduleRequest (ScheduleRequest), UnitRequest (..))
+import GhcServer.Data.Request (ExecutorSelection (..), ScheduleRequest (ScheduleRequest), UnitRequest (..))
+import GhcServer.Executors.Manage (executorStatsReport)
+import Data.Foldable (traverse_)
 import GhcServer.Data.Unit (ClientModule (..), Project (..), Unit (..), UnitCache (..))
 import GhcServer.Log (emitLog, newLogger)
 import GhcServer.Path (cacheDirName, outputDirName, socketDirName, tmpDirName)
@@ -39,18 +40,16 @@ import System.Directory.OsPath (doesDirectoryExist, removeDirectoryRecursive)
 import System.Exit (ExitCode (..), exitSuccess)
 import System.OsPath (OsPath, (</>))
 import System.OsPath.Extra (toOsPath)
-import Test.Scheduler (SchedulerResources (..), SchedulerState (..))
+import Test.Data.Scheduler (SchedulerResources (..), SchedulerState (..))
 import qualified Text.Parsec as Parsec
-import Types.Api (ApiResponse (..), HomeModule (..), Target (..), UnitName (..), toGhcModuleName)
+import Types.Api (ApiResponse (..), ExecutorId (..), HomeModule (..), Target (..), UnitName (..), toGhcModuleName)
 import qualified Types.Args as Args
 import Types.Args (emptyArgs)
 import Types.FeatureFlags (Feature (..))
-import Types.Grpc (RequestArgs (..))
+import Types.Grpc (CommandEnv (..), RequestArgs (..))
 import Types.Log (Logger (..))
-import qualified Types.Settings as Settings
 import Types.Settings (featureOn)
-import Types.State (WorkerState (settings))
-import Types.Executors.State (newExecutorsState)
+import Types.State (WorkerState (executors, settings))
 
 -- | Parsed schedule command with optional flags.
 data ScheduleCommand =
@@ -162,7 +161,8 @@ data Flags =
   Flags {
     wait :: Bool,
     recompile :: Bool,
-    rebuild :: Bool
+    rebuild :: Bool,
+    executor :: Maybe ExecutorSelection
   }
 
 -- | Parse schedule arguments from the client's command line.
@@ -182,7 +182,7 @@ data Flags =
 parseScheduleArgs :: Project -> [String] -> Either String ScheduleCommand
 parseScheduleArgs project = \case
   "schedule" : rest -> do
-    let (flags, targets) = extractFlags rest
+    (flags, targets) <- extractFlags rest
     steps <- case targets of
       [] -> Right [(name, UnitAll) | name <- Map.keys project.units]
       _ -> concat <$> traverse (parseTarget project) targets
@@ -190,19 +190,23 @@ parseScheduleArgs project = \case
       recompile = flags.recompile || flags.rebuild
       rebuild = flags.rebuild
     Right ScheduleCommand {
-      request = ScheduleRequest {steps, recompile, rebuild},
+      request = ScheduleRequest {steps, recompile, rebuild, executor = flags.executor},
       scheduleWait = flags.wait
     }
   other ->
     Left ("Unknown command: " ++ unwords other)
   where
-    extractFlags = go Flags {wait = False, recompile = False, rebuild = False}
+    extractFlags = go Flags {wait = False, recompile = False, rebuild = False, executor = Nothing}
 
+    go :: Flags -> [String] -> Either String (Flags, [String])
     go acc = \case
-      "--wait" : ts -> go (acc {wait = True} :: Flags) ts
-      "--recompile" : ts -> go (acc {recompile = True} :: Flags) ts
-      "--rebuild" : ts -> go (acc {rebuild = True} :: Flags) ts
-      ts -> (acc, ts)
+      "--wait" : ts -> go acc {wait = True} ts
+      "--recompile" : ts -> go acc {recompile = True} ts
+      "--rebuild" : ts -> go acc {rebuild = True} ts
+      "--executor" : eid : ts -> go acc {executor = Just (ExecutorNamed (ExecutorId (Text.pack eid)))} ts
+      "--executors" : "unit" : ts -> go acc {executor = Just ExecutorPerUnit} ts
+      "--executors" : other : _ -> Left ("Invalid executor scheme: " ++ other ++ " (supported: unit)")
+      ts -> Right (acc, ts)
 
 -- | Format a build result as a human-readable report.
 formatResult :: BuildResult -> [String]
@@ -215,6 +219,8 @@ formatResult result
     ["  metadata " ++ Text.unpack u.text ++ ": " ++ msg | (u, msg) <- result.metadataErrors]
     ++
     ["  compile " ++ Text.unpack u.text ++ ":" ++ moduleNameString modName ++ ": " ++ msg | (u, modName, msg) <- result.compileErrors]
+    ++
+    ["  execute " ++ Text.unpack u.text ++ ":" ++ moduleNameString modName ++ ": " ++ msg | (u, modName, msg) <- result.executeErrors]
 
 buildEnv ::
   ServerConfig ->
@@ -224,18 +230,17 @@ buildEnv ::
   Logger ->
   IO BuildEnv
 buildEnv config outputDir tmpDir project log = do
-  stateVar <- newBuildState (config.settings {Settings.executorRts = config.executorRts})
-  executors <- newMVar (newExecutorsState (config.projectRoot </> socketDirName))
+  stateVar <- newBuildState config.settings
   events <- newBuildEvents
   extDepsDb <- newMVar Nothing
   instrChan <-
-    if config.features.instrument
+    if featureOn FeatureInstrument config.settings
     then Just <$> newChan
     else pure Nothing
   diff <- newMVar Map.empty
   requestIdCounter <- newIORef 0
   pure BuildEnv {
-    baseArgs = (emptyArgs Map.empty) {Args.features = config.features},
+    baseArgs = (emptyArgs Map.empty) {Args.settings = config.settings},
     projectRoot = config.projectRoot,
     outputDir,
     tmpDir,
@@ -247,7 +252,7 @@ buildEnv config outputDir tmpDir project log = do
     extDepsDb,
     diff,
     requestIdCounter,
-    executors
+    executorRts = config.executorRts
   }
 
 -- | Everything created at server boot that is needed to serve both the GhcServer protocol and (optionally) the
@@ -260,8 +265,8 @@ data ServerContext =
     buildEnv :: BuildEnv
   }
 
-handle :: Project -> Build -> RequestArgs -> IO ([String], Int32)
-handle project build (RequestArgs argv) =
+handle :: BuildEnv -> Project -> Build -> RequestArgs -> IO ([String], Int32)
+handle env project build (RequestArgs argv) =
   either parseError run (parseScheduleArgs project argv)
   where
     run cmd = do
@@ -270,9 +275,11 @@ handle project build (RequestArgs argv) =
       then wait
       else pure (["Scheduled."], 0)
 
-    wait =
-      awaitBuild build <&> \ result ->
-        (formatResult result, if result.success then 0 else 1)
+    wait = do
+      result <- awaitBuild build
+      -- Only printed by the verbose logger.
+      traverse_ env.log.info =<< executorStatsReport env
+      pure (formatResult result, if result.success then 0 else 1)
 
     parseError message = pure ([message], 1)
 
@@ -295,7 +302,7 @@ serverContext config = do
   -- forwarding decisions to it is otherwise a no-op cost not worth guarding separately in production.
   build <- newBuild (\ decision -> emitLog env.instrChan "scheduler" "debug" (show decision)) config.maxJobs 300 env
   pure ServerContext {
-    grpcHandler = GrpcHandler (const (handle project build)),
+grpcHandler = GrpcHandler (const (handle env project build)),
     build,
     buildEnv = env
   }
@@ -374,7 +381,7 @@ notModuleTask key = \case
 -- | Run a transformation on the scheduler's bookkeeping state.
 modifySchedulerState ::
   Build ->
-  (SchedulerState TaskKey BuildStatus String BuildExt -> SchedulerState TaskKey BuildStatus String BuildExt) ->
+  (SchedulerState TaskKey TaskValue String BuildExt -> SchedulerState TaskKey TaskValue String BuildExt) ->
   IO ()
 modifySchedulerState build f =
   atomically (modifyTVar' schedulerVar f)
@@ -387,8 +394,8 @@ modifySchedulerState build f =
 retainTasks ::
   (forall p. TaskKey p -> Bool) ->
   (ModuleKey -> Bool) ->
-  SchedulerState TaskKey BuildStatus String BuildExt ->
-  SchedulerState TaskKey BuildStatus String BuildExt
+  SchedulerState TaskKey TaskValue String BuildExt ->
+  SchedulerState TaskKey TaskValue String BuildExt
 retainTasks keepTask keepModule state =
   state
     { completed = filterTasks state.completed
@@ -447,13 +454,14 @@ invalidateModuleState build unit modName =
 -- KB entry).
 resetWorkerState :: BuildEnv -> IO ()
 resetWorkerState env = do
-  freshVar <- newState
+  current <- readMVar env.stateVar
+  freshVar <- newState current.settings
   fresh <- readMVar freshVar
-  -- Running executor subprocesses are not part of 'WorkerState', so they survive the reset: a whole-project clean
-  -- only invalidates the in-memory module graph/HPT/HUG, not persistent executor children, which are keyed by
-  -- 'ExecutorId' and explicitly terminated via 'GhcServer.Executors.Manage.terminateExecutor' (or the
-  -- @TerminateExecutor@ API request), not implicitly by state resets.
-  modifyMVar_ env.stateVar (const (pure fresh))
+  -- Preserve running executor subprocesses across the reset: a whole-project clean only invalidates the
+  -- in-memory module graph/HPT/HUG, not persistent executor children, which are keyed by 'ExecutorId' and
+  -- explicitly terminated via 'GhcServer.Executors.Manage.terminateExecutor' (or the @TerminateExecutor@ API
+  -- request), not implicitly by state resets.
+  modifyMVar_ env.stateVar (const (pure fresh {executors = current.executors}))
 
 -- | Handle a 'Clean' command: remove cache\/output directories for the requested scope and invalidate the
 -- corresponding scheduler\/in-memory build state so a subsequent build doesn't skip work it can no longer

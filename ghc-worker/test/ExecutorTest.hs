@@ -25,7 +25,7 @@ import GHC.Unit.Types (UnitId (..))
 import Hedgehog (TestT, annotate, assert, (===))
 import Hedgehog qualified as Hedgehog
 import Internal.Evaluation.Run (executorReport)
-import Internal.Executor.Evaluation (evaluateModule)
+import Internal.Executor.Evaluation (evaluateModuleWith)
 import Internal.Executors.Env (ExecutorsEnv (..), lookupExecutorMVar)
 import Internal.Executors.Lifecycle (runInExecutor)
 import Internal.Executors.Process (stopExecutor)
@@ -210,7 +210,7 @@ test_executorStateReuse =
       let
         run label = do
           (logger, _) <- liftIO newTestLog
-          result <- liftIO (evaluateModule stateVar task)
+          result <- liftIO (evaluateModuleWith logger stateVar task)
           logLines <- liftIO logger.peek
           annotate (label ++ " log:\n" ++ unlines logLines)
           result.report.status === EvalFinished {success = True}

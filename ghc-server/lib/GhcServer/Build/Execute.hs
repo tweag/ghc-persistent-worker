@@ -2,23 +2,31 @@
 -- 'Internal.Evaluation.executeMain'), mirroring the worker's @--expr@ mode.
 --
 -- Runs as an ordinary scheduler task ('GhcServer.Build.Schedule.ExecuteModule'), depending on the module's own
--- compile task ('GhcServer.Build.Schedule.ResolvedModule'). Because the scheduler guarantees that dependency ran
--- (or was cache-skipped) first, this only needs the interpreted (bytecode) recompile immediately before
--- 'executeMain' -- an object-code 'HomeModInfo' already in the HPT from the compile task is rejected by GHC's
--- interactive-context machinery ("not interpreted").
+-- compile task ('GhcServer.Build.Schedule.ResolvedModule'). The module's own compile task already produced an
+-- object-code\/bytecode-dual 'HomeModInfo' (see @kb-state@), but its iface lacks @mi_top_env@ (that field is
+-- only populated by an interpreted compile). Rather than recompiling the module here purely to obtain it -- a
+-- redundant cost when running in the same process, and a genuine one when running in a fresh subprocess
+-- (see "GhcServer.Build.Process"), which would otherwise recompile the module from scratch, rerunning TH
+-- splices and codegen -- this restores the module's own cached interface\/bytecode into the HPT if it isn't
+-- already there ('GhcServer.Build.Schedule.buildModuleCachedDepsWithSelf'), then runs only the frontend's
+-- rename\/typecheck step to capture a real @mi_top_env@ and patch it onto the existing iface
+-- ('Internal.Compile.TopEnv.ensureTopEnv'). 'GHC.Runtime.Eval.setContext' only inspects @mi_top_env@'s presence,
+-- not any backend\/linkable property of the 'HomeModInfo', so this is sufficient to make 'executeMain' work.
 module GhcServer.Build.Execute where
 
 import Control.Exception (Handler (..), catches)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
 import qualified Data.Text as Text
-import GHC (GhcException, ModuleName)
+import GHC (GhcException, ModuleName, getSession, moduleNameString)
+import GHC.Driver.Env (HscEnv)
 import GHC.Types.SourceError (SourceError)
 import GhcServer.Build.Compile (withModuleSession)
-import GhcServer.Build.Schedule (BuildExt (..), ModuleKey (..), buildModuleCachedDeps)
+import GhcServer.Build.Schedule (BuildExt (..), ModuleKey (..), buildModuleCachedDepsWithSelf)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.Unit (Unit (..))
-import Internal.Compile.Make (ensureTopEnv, readFixedNodeFlags)
+import Internal.Compile.Make (ensureSummary, readFixedNodeFlags)
+import Internal.Compile.TopEnv (ensureTopEnv)
 import Internal.Evaluation (executeMain)
 import Internal.Session (withGhcMakeModule)
 import Prelude hiding (log)
@@ -27,6 +35,8 @@ import Types.Api (RequestId)
 import Types.Args (Args (..))
 import Types.BuckArgs (IsInterpreted (..))
 import Types.Env (Env (..))
+import Types.Log (Logger (..))
+import Types.Target (TargetSpec (..))
 
 -- | Outcome of attempting to run a module's @main@, collapsing the layered result that
 -- 'Internal.Evaluation.executeMain' and its GHC session wrapper produce into one flat type.
@@ -59,7 +69,7 @@ executeModuleTask buildEnv ext unit modName _requestId sessionHook = do
       withGhcMakeModule Interpreted target sessionHook env \ _targetSpec -> do
         hsc_env <- getSession
         fixedNodeFlags <- liftIO (readFixedNodeFlags env)
-        _ <- liftIO (ensureTopEnv logger fixedNodeFlags hsc_env (TargetModule target))
+        _ <- liftIO (ensureTopEnv hsc_env (TargetModule target) (ensureSummary logger fixedNodeFlags hsc_env (TargetModule target)))
         Just . first Text.unpack <$> maybe (pure (Left (Text.pack "No home unit in the session arguments"))) (\ homeUnit -> executeMain env homeUnit target) env.args.homeUnit
   pure $ case outcome of
     ExecSessionFailed reason -> Just (TaskFailed (reason ++ "\n" ++ unlines captured))
@@ -68,9 +78,9 @@ executeModuleTask buildEnv ext unit modName _requestId sessionHook = do
     ExecRan True mResultStr -> Just (TaskSuccess (Text.pack <$> mResultStr))
     ExecRan False _ -> Just (TaskFailed ("Execution failed:\n" ++ unlines captured))
   where
-    cachedDeps = buildModuleCachedDeps ext.moduleMap ModuleKey {unit = unit.name, name = modName}
+    cachedDeps = buildModuleCachedDepsWithSelf ext.moduleMap ModuleKey {unit = unit.name, name = modName}
 
--- | Run the GHC-interacting call chain ('Internal.Session.withGhcMakeModule', 'Internal.Compile.Make.ensureTopEnv',
+-- | Run the GHC-interacting call chain ('Internal.Session.withGhcMakeModule', 'Internal.Compile.TopEnv.ensureTopEnv',
 -- 'Internal.Evaluation.executeMain'), converting its layered result and any escaping GHC exception into a flat
 -- 'ExecOutcome'.
 --

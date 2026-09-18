@@ -4,6 +4,7 @@ import qualified Data.Text as Text
 import GHC (ModuleName, mkModule, moduleNameString)
 import Control.Monad.IO.Class (liftIO)
 import GHC.Unit.Types (stringToUnit)
+import GHC.Utils.Outputable (showPprUnsafe)
 import GhcServer.Cache (loadHomeUnitCache)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.Unit (Unit (..))
@@ -14,7 +15,7 @@ import Prelude hiding (log)
 import System.Directory.OsPath (createDirectoryIfMissing)
 import System.OsPath ((</>))
 import System.OsPath.Extra (toOsPath)
-import Types.Api (UnitName (..))
+import Types.Api (RequestId, UnitName (..), eventsForRequest)
 import Types.Args (Args (..))
 import Types.BuckArgs (IsInterpreted (..))
 import Types.CachedDeps (CachedDeps)
@@ -49,8 +50,9 @@ withModuleSession ::
 withModuleSession buildEnv unit modName label cachedDeps use = do
   createDirectoryIfMissing True modTmpDir
   cachedUnit <- loadHomeUnitCache unit.cache
-  withBuildLog \ rawLogger -> do
+  withBuildLog \ taskLogger -> do
     let
+      rawLogger = forwardDebug buildEnv.log taskLogger
       logger = instrumentLogger buildEnv.instrChan logCategory rawLogger
       args = buildEnv.baseArgs {
         tempDir = Just modTmpDir,
@@ -70,6 +72,14 @@ withModuleSession buildEnv unit modName label cachedDeps use = do
 
     logCategory = Text.unpack unit.name.text ++ ":" ++ modBaseName ++ maybe "" (":" ++) label
 
+-- | Additionally send the debug messages of the task logger to the build's main logger, which prints them when verbose
+-- and which is the call's logger in executors, so that session internals like lazy bytecode loading are visible there.
+forwardDebug :: Logger -> Logger -> Logger
+forwardDebug main task =
+  task {debug, debugD = debug . showPprUnsafe}
+  where
+    debug message = task.debug message *> main.debug message
+
 -- | Compile a single module within a unit.
 --
 -- The caller provides the pre-assembled 'CachedDeps' (computed from the module map)
@@ -79,16 +89,14 @@ compileSingleModule ::
   Unit ->
   ModuleName ->
   CachedDeps ->
-  Int ->
+  RequestId ->
   IO ([(UnitName, ModuleName, String)], [String])
 compileSingleModule buildEnv unit modName cachedDeps requestId = do
   (result, captured) <- withModuleSession buildEnv unit modName Nothing cachedDeps \ logger env target ->
-    withGhcMakeModule Compiled target Nothing env \ _targetSpec -> do
-      fixedNodeFlags <- liftIO (readFixedNodeFlags env)
+    withGhcMakeModule Compiled target env Nothing \ _targetSpec ->
       compileModuleWithDepsInHpt
         logger
-        fixedNodeFlags
-        (eventsWithoutTasks (eventsForRequest requestId (emitEvent buildEnv.instrChan)))
+        (eventsForRequest requestId (emitEvent buildEnv.instrChan))
         (TargetModule target)
   pure $ case result of
     Just _ -> ([], captured)

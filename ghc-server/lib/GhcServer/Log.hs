@@ -81,7 +81,13 @@ renderGhcLogEvent flags msg_class srcSpan msg =
 newLogger :: Bool -> IO Logger
 newLogger verbose = do
   logVar <- newIORef emptyTestLog
-  let base = testLogger logVar
+  let
+    base = testLogger logVar
+
+    debug message = do
+      base.debug message
+      when verbose do
+        hPutStrLn IO.stderr message
   pure base {
     debug,
     debugD = debug . showPprUnsafe,
@@ -93,10 +99,6 @@ newLogger verbose = do
       when verbose do
         traverse_ (debug . snd) =<< renderLogMessage flags msg_class srcSpan msg
   }
-  where
-    debug message =
-      when verbose do
-        hPutStrLn IO.stderr message
 
 -- | Create a task logger that captures GHC messages and pass it to the given action.
 --
@@ -105,17 +107,12 @@ withBuildLog :: (Logger -> IO a) -> IO a
 withBuildLog action =
   action =<< newLogger False
 
--- | Current time as a millisecond epoch timestamp, for 'Types.Api.LogMessage'.
-currentTimeMs :: IO Integer
-currentTimeMs =
-  round . (* 1000) <$> getPOSIXTime
-
 -- | Push a 'LogMessage' event to the instrument channel, if instrumentation is enabled. No-op otherwise.
 emitLog :: Maybe (Chan Event) -> String -> String -> String -> IO ()
 emitLog Nothing _ _ _ = pure ()
 emitLog (Just chan) category level message = do
-  timestampMs <- currentTimeMs
-  writeChan chan LogMessage {category, level, message, timestampMs}
+  time <- nominalDiffTimeToSeconds <$> getPOSIXTime
+  writeChan chan LogMessage {category, level, message, time}
 
 -- | Push an arbitrary instrumentation event to the given channel, if instrumentation is enabled. No-op otherwise.
 -- Shared by all build steps that report events beyond plain log messages (e.g. 'Types.Api.PhaseEvent'),

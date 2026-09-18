@@ -1,4 +1,4 @@
--- | Scheduler orchestration for the standalone GHC server.
+-- | Scheduler orchestration for the GHC server.
 --
 -- This module manages the scheduler lifecycle: creating builds, submitting
 -- batches, awaiting results.  It delegates build-system logic to
@@ -28,38 +28,30 @@ import GHC.Utils.Outputable (text)
 import GhcServer.Build.Classify (BuildResult (..), classifyBuildRequest, collectBuildResult)
 import GhcServer.Build.Diff (commitDigests)
 import GhcServer.Build.Propagate (dispatchTask, propagateCompletion)
-import GhcServer.Build.Schedule (
-  BuildExt (..),
-  BuildStatus,
-  ModuleKey (..),
-  TaskKey (..),
-  emptyBuildExt,
-  )
+import GhcServer.Build.Schedule (BuildExt (..), ModuleKey (..), TaskKey (..), TaskValue, emptyBuildExt)
 import GhcServer.Cache (mkBuildCache)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.Request (ScheduleRequest)
-import Test.Scheduler (
+import Internal.State (newState)
+import Prelude hiding (log)
+import Test.Data.Scheduler (
   Handlers (..),
   SchedulerDecision,
   SchedulerEnv (..),
   SchedulerResources (..),
   SchedulerState (..),
-  awaitIdle,
-  newSchedulerState,
-  runScheduler,
-  schedulerInvariantViolations,
-  submitRequest,
   )
-import Internal.State (newState)
-import Prelude hiding (log)
+import Test.Scheduler (awaitIdle, newSchedulerState, runScheduler, submitRequest)
+import Test.Scheduler.Invariants (schedulerInvariantViolations)
 import Types.Log (Logger (..))
+import Types.Settings (Settings)
 import Types.State (WorkerState)
 
 -- | Shared state for a build session.
 -- Created once, supports multiple 'scheduleBatch' calls.
 data Build =
   Build {
-    scheduler :: SchedulerResources ScheduleRequest TaskKey BuildStatus String BuildExt,
+    scheduler :: SchedulerResources ScheduleRequest TaskKey TaskValue String BuildExt,
     thread :: Async Void,
     -- | The environment, retained for digest commits at batch completion.
     env :: BuildEnv,
@@ -165,5 +157,5 @@ runBuild maxJobs taskTimeout env schedule = do
   stopBuild cb
 
 -- | Create a fresh 'WorkerState' for use with 'runBuild'.
-newBuildState :: IO (MVar WorkerState)
+newBuildState :: Settings -> IO (MVar WorkerState)
 newBuildState = newState

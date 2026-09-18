@@ -1,8 +1,9 @@
 -- | CLI configuration types for the standalone GHC server and client.
 module GhcServer.Data.Config where
 
+import GhcServer.Data.Request (ExecutorSelection)
 import System.OsPath (OsPath)
-import Types.FeatureFlags (FeatureFlags (..))
+import Types.Settings (Settings)
 
 -- | Configuration for the server, parsed from CLI args.
 data ServerConfig =
@@ -16,8 +17,10 @@ data ServerConfig =
     -- | Force @unit.json@-based project discovery even if a @.cabal@ file is present in the project root. Normally
     -- discovery auto-detects: a @.cabal@ file triggers Cabal-based discovery, otherwise @unit.json@ files are used.
     jsonConfig :: Bool,
-    -- | Runtime feature flags.
-    features :: FeatureFlags
+    -- | Initial settings.
+    settings :: Settings,
+    -- | RTS options for persistent executor subprocesses.
+    executorRts :: [String]
   }
   deriving stock (Show)
 
@@ -25,7 +28,7 @@ data ServerConfig =
 data ClientConfig =
   ClientConfig {
     -- | Absolute path to the project root directory.
-    projectRoot :: OsPath,
+    projectRoot :: Maybe OsPath,
     -- | Raw schedule arguments to send.
     targets :: [String],
     -- | Whether to wait for the build to complete before returning.
@@ -33,6 +36,8 @@ data ClientConfig =
     -- | Force recompilation of modules even when cached artifacts exist.
     recompile :: Bool,
     -- | Recompute metadata (and recompile) even when cached.
-    rebuild :: Bool
+    rebuild :: Bool,
+    -- | Run this request's execute tasks in persistent executor subprocesses instead of in-process.
+    executor :: Maybe ExecutorSelection
   }
   deriving stock (Show)
