@@ -159,12 +159,13 @@ resolveBuildPlanPath hsc_env path =
 -- We need to use a temporary session because 'doMkDependHS' uses some custom settings that we don't want to leak,
 -- though it's not been thoroughly tested what precisely the impact is.
 writeMetadata ::
+  Settings ->
   Args ->
   Logger ->
   Set UnitId ->
   [String] ->
   Ghc ModuleGraph
-writeMetadata args@Args {buildPlan = path, settings, sourceHashes, incrementalState, perModuleFlags} logger staticUnits srcs = do
+writeMetadata settings args@Args {buildPlan = path, sourceHashes, incrementalState, perModuleFlags} logger staticUnits srcs = do
   initializeSessionPlugins
   withTempSession metadataTempSession do
     hsc_env <- getSession
@@ -195,7 +196,7 @@ computeMetadata events env = do
       dflags <- getSessionDynFlags
       for_ env.args.cachedBuildPlans \ bp ->
         withSession \ hsc_env ->
-          liftIO $ modifyMVar env.state \ state -> loadCachedDepUnits env.log dflags bp env.args.settings (state, hsc_env)
+          liftIO $ modifyMVar env.state \ state -> loadCachedDepUnits env.log dflags bp (state, hsc_env)
       pure (Just ())
     logTimed env.log "Computing module graph" do
       MaybeT $ runSession env $ withDynFlags \ dflags srcs -> do
@@ -206,10 +207,11 @@ computeMetadata events env = do
           writeIORef started (Just target)
           for_ (targetFromWorkerSpec target) \ uiTarget ->
             events.publish \ requestId -> CompileStart {target = uiTarget, debuggable = False, requestId}
-        module_graph <- writeMetadata env.args env.log staticUnits (fst <$> srcs)
+        settings <- (.settings) <$> liftIO (readMVar env.state)
+        module_graph <- writeMetadata settings env.args env.log staticUnits (fst <$> srcs)
         liftIO do
-          unless (transientUnit env) $
-            updateMakeStateVar env.state (storeModuleGraph (featureOn FeatureIncrModGraph env.args.settings) module_graph)
+          unless (transientUnit env) do
+            updateMakeStateVar env.state (storeModuleGraph (featureOn FeatureIncrModGraph settings) module_graph)
           for_ dflags.stubDir \ stubdir -> do
             env.log.debug ("Creating stubdir: " ++ stubdir)
             createDirectoryIfMissing False stubdir
@@ -239,4 +241,4 @@ computeMetadata events env = do
 proxyMetadata :: Env -> IO Bool
 proxyMetadata env =
   fmap isJust $ runSession env $ withGhcInSession \ srcs ->
-    Just () <$ writeMetadata env.args env.log mempty (fst <$> srcs)
+    Just () <$ writeMetadata env.args.settings env.args env.log mempty (fst <$> srcs)
