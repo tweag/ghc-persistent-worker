@@ -16,7 +16,9 @@ import Internal.State.UnitIndex (newUnitIndex)
 import System.Environment (lookupEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import System.OsPath.Extra (toOsPath)
+import Types.FeatureFlags (Feature)
 import Types.Log (Logger (..))
+import qualified Types.Settings as Settings
 import Types.Settings (Settings (..))
 import Types.State (BinPath (..), WorkerState (..))
 import Types.Executors.State (ExecutorsState, newExecutorsState)
@@ -102,3 +104,12 @@ withState logger stateVar setup prog = do
 readSettings :: MVar WorkerState -> IO Settings
 readSettings state =
   (.settings) <$> readMVar state
+
+dynamicFeatureOn ::
+  MonadIO m =>
+  Feature ->
+  MVar WorkerState ->
+  m Bool
+dynamicFeatureOn target var =
+  liftIO (readMVar var) >>= \ WorkerState {settings} ->
+    pure (Settings.featureOn target settings)
