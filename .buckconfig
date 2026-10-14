@@ -43,5 +43,5 @@ execution_platforms = root//platforms:host-persistent-worker
 enable = true
 
 [haskell]
-# Must be true for envs whose GHC has the .gbc backport (ghc914-gbc), see buck2-haskell/compile.bzl
+# Must be true for envs whose GHC has the .gbc backport (mercury-ghc9141), see buck2-haskell/compile.bzl
 gbc = false
