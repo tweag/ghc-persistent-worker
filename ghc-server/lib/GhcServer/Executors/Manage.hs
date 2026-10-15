@@ -9,44 +9,135 @@
 -- Spawning and respawning is implemented by "Internal.Executors.Lifecycle".
 module GhcServer.Executors.Manage where
 
-import Common.Grpc.Executor.Client (grpcTransport)
-import Control.Concurrent.MVar (modifyMVar, modifyMVar_, readMVar)
-import Control.Lens (mapped, (%~), (.~))
-import Data.Function ((&))
+import BuckWorkerProto ()
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_, readMVar, withMVar)
+import Control.Exception (SomeException, try)
+import Control.Monad (unless, void, when)
 import qualified Data.Aeson as Aeson
-import Data.Bifunctor (first)
-import Data.ByteString (toStrict)
 import Data.Char (isAlphaNum)
 import Data.Foldable (traverse_)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
-import Data.Text (pack)
 import qualified Data.Text as Text
 import GhcServer.Data.BuildEnv (BuildEnv (..))
-import GhcServer.Evaluate.ProcessEval (ExecutorCall (..), ProcessEvalConfig, ProcessEvalOutput (..))
+import GhcServer.Evaluate.ProcessEval (ExecutorCall (..), ProcessEvalConfig)
 import GhcServer.Log (emitEvent)
-import Internal.Executors.Env (ExecutorsEnv (..), executorLens, lookupExecutor)
-import qualified Internal.Executors.Lifecycle as Lifecycle
-import Internal.Executors.Process (stopExecutor)
-import Types.Api (ExecutorId (..), MemoryUsage (..), RequestId)
-import Types.Executor.Protocol (EvaluationResult, ExecutorTask (..), ExecutorsError)
-import Types.Executors.State (ExecutorState (..), ExecutorsState (..))
+import GhcServer.Path (socketDirName)
+import GhcWorker.Executor.Client (awaitExecutor, callExecutorJson, isRunning, rtsArgs, spawnExecutorWith, stopExecutor)
+import Network.GRPC.Client (Server (..), rpc, withConnection)
+import Network.GRPC.Client.StreamType.IO (serverStreaming)
+import Network.GRPC.Common (NextElem (..), def)
+import Network.GRPC.Common.Protobuf (Protobuf, defMessage)
+import Proto.Executor (Executor)
+import System.Directory.OsPath (createDirectoryIfMissing)
+import System.Environment (getExecutablePath)
+import System.OsPath.Extra (OsPath, fromOsPath, toOsPath, (</>))
+import System.Process (getPid)
+import Types.Api (Event (..), ExecutorId (..), ProcessStats (..))
+import Types.ProcessEval (ProcessEvalOutput (..))
+import Types.State (WorkerState (..))
+import Types.State.Executor (ExecutorHandle (..))
+executorSocket :: BuildEnv -> ExecutorId -> OsPath
+executorSocket env executorId =
+  env.projectRoot </> socketDirName </> toOsPath ("executor-" ++ sanitized ++ ".sock")
+  where
+    sanitized = [if isAlphaNum c || c == '-' then c else '_' | c <- Text.unpack executorId.text]
 
--- | The environment of the shared executor lifecycle logic.
-executorEnv :: BuildEnv -> ExecutorsEnv
-executorEnv env =
-  ExecutorsEnv {
-    worker = env.stateVar,
-    executors = env.executors,
-    publishEvent = emitEvent env.instrChan,
-    transport = grpcTransport
-  }
+-- | Launch a new executor child, without waiting for it to become ready.
+spawnExecutor :: BuildEnv -> ExecutorId -> IO ExecutorHandle
+spawnExecutor env executorId = do
+  self <- getExecutablePath
+  createDirectoryIfMissing True (env.projectRoot </> socketDirName)
+  spawnExecutorWith self (rtsArgs env.executorRts) (executorSocket env executorId)
 
--- | Send one evaluation to an executor via its @Evaluate@ RPC, on behalf of the task with the given request id.
--- Spawns the executor if necessary and respawns it once if it can't be reached.
-callExecutor :: BuildEnv -> ExecutorId -> RequestId -> ProcessEvalConfig -> IO (Either ExecutorsError EvaluationResult)
-callExecutor env executorId requestId config =
-  Lifecycle.runInExecutor (executorEnv env) executorId requestId (EvaluateConfig (Aeson.toJSON config))
+-- | Return the running executor for the given id, spawning (or respawning, if it died) one if necessary, and wait
+-- until it serves its socket.
+ensureExecutor :: BuildEnv -> ExecutorId -> IO ExecutorHandle
+ensureExecutor =
+  acquireExecutor isRunning
+
+-- | Replace the executor for the given id with a fresh process, e.g. when its session can't serve a request, and
+-- wait until it serves its socket.
+--
+-- The incarnation is that of the handle the caller saw failing. If the registered executor is a newer, running one,
+-- another task has replaced it already and it is kept, since stopping it would kill that task's calls.
+-- Waits for calls in flight on the old process (see 'ExecutorHandle.calls') before stopping it.
+respawnExecutor :: BuildEnv -> ExecutorId -> Int -> IO ExecutorHandle
+respawnExecutor env executorId failed =
+  (Map.lookup executorId . (.executors) <$> readMVar env.stateVar) >>= \case
+    Just handle -> withMVar handle.calls \ () -> replace
+    Nothing -> replace
+  where
+    replace = acquireExecutor replaced env executorId
+    replaced handle
+      | handle.incarnation == failed = pure False
+      | otherwise = isRunning handle
+
+-- | Return the registered executor if the predicate accepts it, otherwise stop it and register a new one.
+acquireExecutor :: (ExecutorHandle -> IO Bool) -> BuildEnv -> ExecutorId -> IO ExecutorHandle
+acquireExecutor reuse env executorId = do
+  (handle, spawned) <- modifyMVar env.stateVar \ state -> do
+    let existing = Map.lookup executorId state.executors
+    reusable <- maybe (pure False) reuse existing
+    case existing of
+      Just handle | reusable -> pure (state, (handle, False))
+      _ -> do
+        traverse_ stopExecutor existing
+        spawned <- spawnExecutor env executorId
+        -- Keep the call lock, so that callers still holding it stay serialized with the new process.
+        let handle = maybe spawned (\ old -> spawned {calls = old.calls, incarnation = old.incarnation + 1}) existing
+        pure (state {executors = Map.insert executorId handle state.executors}, (handle, True))
+  awaitExecutor handle
+  when spawned (watchExecutor env executorId handle)
+  pure handle
+
+-- | Forward the status snapshots an executor publishes via its @Events@ RPC as 'ExecutorUpdate' events, and emit
+-- 'ExecutorGone' when the stream ends, unless a newer process has been registered for the id in the meantime.
+--
+-- The watcher is never cancelled: stopping the process ends the stream, which ends the watcher.
+-- (Cancelling a thread blocked in a gRPC read would block until the connection drops.)
+watchExecutor :: BuildEnv -> ExecutorId -> ExecutorHandle -> IO ()
+watchExecutor env executorId handle =
+  void $ forkIO do
+    pid <- fmap fromIntegral <$> getPid handle.process
+    subscribe pid (20 :: Int)
+    announceGone
+  where
+    -- The socket file exists slightly before the child accepts connections, so connecting is retried.
+    subscribe pid retries =
+      try @SomeException (streamStatus pid) >>= \case
+        Left _ | retries > 0 -> do
+          running <- isRunning handle
+          when running (threadDelay 100_000 >> subscribe pid (retries - 1))
+        _ -> pure ()
+
+    streamStatus pid =
+      withConnection def (ServerUnix (fromOsPath handle.socket)) \ connection ->
+        serverStreaming connection (rpc @(Protobuf Executor "events")) defMessage (receiveAll pid)
+
+    receiveAll pid recv =
+      recv >>= \case
+        NextElem message -> do
+          traverse_ (publish pid) (Aeson.decodeStrict' message.payload)
+          receiveAll pid recv
+        NoNextElem -> pure ()
+
+    publish pid status = emitEvent env.instrChan ExecutorUpdate {executor = executorId, pid, status}
+
+    announceGone = do
+      current <- Map.lookup executorId . (.executors) <$> readMVar env.stateVar
+      unless (any (\ newer -> newer.incarnation > handle.incarnation) current) $
+        emitEvent env.instrChan ExecutorGone {executor = executorId}
+
+-- | Send one evaluation to an executor via its @Execute@ RPC.
+callExecutor :: ExecutorHandle -> ProcessEvalConfig -> IO ProcessEvalOutput
+callExecutor handle config =
+  callExecutorWith handle (ExecuteModule config)
+
+-- | Send one 'ExecutorCall' to an executor via its @Execute@ RPC.
+callExecutorWith :: ExecutorHandle -> ExecutorCall -> IO ProcessEvalOutput
+callExecutorWith = callExecutorJson
 
 -- | Terminate the persistent executor subprocess identified by 'ExecutorId', if one is running, and remove it
 -- from the executors state. Returns whether an executor with that id was registered.

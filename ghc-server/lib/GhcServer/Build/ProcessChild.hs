@@ -27,8 +27,13 @@ import GhcServer.Build.SharedBytecode (bytecodeImportEntries, importSharedByteco
 import GhcServer.Cache (loadCachedUnit, loadCachedUnitAt, loadDepUnitPlans)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.BuildEvent (newBuildEvents)
-import GhcServer.Evaluate.ProcessEval (ProcessEvalConfig (..), ProcessEvalOptions (..))
+import GhcServer.Evaluate.ProcessEval (
+  ProcessEvalConfig (..),
+  ProcessEvalOptions (..),
+  )
 import GhcServer.Data.Unit (Project (..), Unit (..), UnitCache)
+import Types.ProcessEval (EvalOutcome (..), ProcessEvalResult (..))
+import GhcWorker.Executor.Child (finishResult)
 import GhcServer.Path (outputDirName, tmpDirName)
 import Internal.Executor.Evaluation (evaluationResultFromLogger, executorError)
 import Internal.Log (newLogger)
@@ -190,11 +195,6 @@ configInvalidResult :: String -> IO ProcessEvalResult
 configInvalidResult err = do
   (logger, _) <- newTestLog
   finishResult logger "" "" (EvalConfigInvalid (pack err))
-
--- | The result for a call whose config could not be decoded.
-configInvalidResult :: String -> IO EvaluationResult
-configInvalidResult =
-  executorError . InvalidTask . pack
 
 -- | Run in the one-shot child process: evaluate the config read from a file or stdin against a fresh
 -- 'Types.State.WorkerState' and write the single JSON-encoded 'ProcessEvalResult' to the restored stdout.

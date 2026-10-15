@@ -2,7 +2,7 @@
 
 -- | Execute tasks dispatched to persistent executors.
 --
--- With the GBC backport, the parent sends a bytecode plan ('Internal.Executors.Plan') to an interface-free
+-- With the GBC backport, the parent sends a bytecode plan ('GhcWorker.Executors.Plan') to an interface-free
 -- executor session, so that the child only links the modules it doesn't have yet.
 -- Modules whose @main@ can't be run from a plan (a result type that needs a 'Show' dictionary, or no bytecode
 -- available for the closure) and builds without GBC use the executor's module mode instead, which restores the unit
@@ -34,11 +34,13 @@ import GHC.Unit.Home.Graph (lookupHug)
 import GHC.Unit.Home.ModInfo (HomeModInfo (..))
 import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface (mi_exports)
-import Internal.Executors.Plan (executePlanned)
+import GhcServer.Executors.Manage (respawnExecutor)
+import GhcWorker.Executors.Plan (PlanError (..), displayPlanError, executePlanned)
 import GhcServer.Build.Process (outputTaskResult)
 import Internal.Executor.PayloadArena (payloadSegmentPath)
-import Types.Executor.Protocol (ExecutorsError (..), displayExecutorsError)
-import Types.ExecutorPlan (EntryKind (..), PayloadTransport (..), describePlan)
+import Types.ExecutorPlan (EntryKind (..), ExecutorPlan, PayloadTransport (..), describePlan)
+import GhcServer.Evaluate.ProcessEval (ExecutorCall (..))
+import Types.ProcessEval (EvalOutcome (..), ProcessEvalOutput (..), ProcessEvalResult (..))
 import GhcServer.Data.Unit (Unit (..), unitId)
 import GhcServer.Log (instrumentLogger)
 import Internal.Evaluation.Result (ResultSort (..), classifyResult)
@@ -86,7 +88,7 @@ executeModuleTaskExecutor env executorId unit modName =
     runPlanned kind = do
       options <- executorGhcOptions env unit
       transport <- payloadTransport env
-      executePlanned (executorEnv env) transport executorId requestId options [] root "main" kind
+      withRespawn env executorId (executePlanned ExecutePlan transport env.stateVar executorId options root "main" kind)
 
     logger = instrumentLogger env.instrChan logCategory env.log
 

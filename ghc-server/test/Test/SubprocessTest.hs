@@ -30,12 +30,10 @@ import GhcServer.Build.Process (spawnProcessEval)
 import Internal.Log (newLogger)
 import Types.Log (Logger (..), newLog)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
-import Types.Evaluation.Report (EvalReport (..), EvalStatus (..))
-import Types.Executor.Protocol (
-  Captured (..),
-  EvaluationResult (..),
-  ExecutorsError,
-  displayExecutorsError,
+import Types.ProcessEval (EvalOutcome (..), ProcessEvalOutput (..), ProcessEvalResult (..))
+import GhcServer.Evaluate.ProcessEval (
+  ExecutorCall (..),
+  ProcessEvalConfig (..),
   )
 import GhcServer.Evaluate.ProcessEval (ProcessEvalConfig (..))
 import GhcServer.Data.Unit (Project (..))
@@ -79,7 +77,7 @@ import GHC.Utils.Outputable (showPprUnsafe)
 import Data.Maybe (isJust)
 
 #if defined(GBC)
-import Internal.Executors.Plan (executePlanned, showHomeModuleId)
+import GhcWorker.Executors.Plan (executePlanned, showHomeModuleId)
 import GhcServer.Executors.Task (executorGhcOptions, payloadTransport)
 import Types.ExecutorPlan (EntryKind (..), ExecutorPlan (..), PlannedModule (..))
 import GhcServer.Data.Unit (Unit (..), unitId)
@@ -312,8 +310,8 @@ test_executorPlanExecute =
             run = do
               options <- executorGhcOptions buildEnv cfg.unit
               transport <- payloadTransport buildEnv
-              executePlanned (executorEnv buildEnv) transport executorId (RequestId 0) options [] root "main" EntryString
-            planned = either (fail . Text.unpack . displayExecutorsError) pure
+              executePlanned ExecutePlan transport buildEnv.stateVar executorId options root "main" EntryString
+            planned = either (fail . show) pure
             sentModules plan = showHomeModuleId . (.home) <$> plan.modules
             check (plan, output) = do
               annotate ("plan: " ++ show (sentModules plan))
