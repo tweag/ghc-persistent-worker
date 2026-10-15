@@ -82,7 +82,7 @@ import GhcServer.Build.BytecodeMirror (
   mirrorSourceFor,
   rehydrateLinkable,
   )
-import GhcServer.Executors.Manage (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
+import GhcWorker.Executor.Client (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
 import Internal.Executor.Load (planLinkables)
 import GhcWorker.Executors.Plan (displayPlanError, executePlanned, showHomeModuleId)
 import Internal.Executor.PayloadArena (payloadSegmentPath, removeSegment)

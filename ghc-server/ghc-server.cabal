@@ -118,6 +118,7 @@ library
     ghc-worker-test-common,
     ghci,
     grapesy ^>=1.1,
+    lens,
     mmap,
     optparse-applicative,
     parsec,
@@ -182,6 +183,7 @@ test-suite ghc-server-test
     ghc,
     ghc-compact,
     ghc-server,
+    ghc-worker,
     ghc-worker-test-common,
     hedgehog,
     process,
@@ -189,4 +191,5 @@ test-suite ghc-server-test
     tasty-hedgehog,
     temporary,
     text,
+    typed-process,
     unix
