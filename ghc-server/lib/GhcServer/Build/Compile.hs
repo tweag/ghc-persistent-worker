@@ -15,7 +15,7 @@ import Prelude hiding (log)
 import System.Directory.OsPath (createDirectoryIfMissing)
 import System.OsPath ((</>))
 import System.OsPath.Extra (toOsPath)
-import Types.Api (RequestId, UnitName (..), eventsForRequest)
+import Types.Api (RequestId, UnitName (..), eventsForRequest, eventsWithoutTasks)
 import Types.Args (Args (..))
 import Types.BuckArgs (IsInterpreted (..))
 import Types.CachedDeps (CachedDeps)
@@ -93,10 +93,13 @@ compileSingleModule ::
   IO ([(UnitName, ModuleName, String)], [String])
 compileSingleModule buildEnv unit modName cachedDeps requestId = do
   (result, captured) <- withModuleSession buildEnv unit modName Nothing cachedDeps \ logger env target ->
-    withGhcMakeModule Compiled target env Nothing \ _targetSpec ->
+    withGhcMakeModule Compiled target Nothing env \ _targetSpec -> do
+      fixedNodeFlags <- liftIO (readFixedNodeFlags env)
       compileModuleWithDepsInHpt
         logger
-        (eventsForRequest requestId (emitEvent buildEnv.instrChan))
+        buildEnv.stateVar
+        fixedNodeFlags
+        (eventsWithoutTasks (eventsForRequest requestId (emitEvent buildEnv.instrChan)))
         (TargetModule target)
   pure $ case result of
     Just _ -> ([], captured)
