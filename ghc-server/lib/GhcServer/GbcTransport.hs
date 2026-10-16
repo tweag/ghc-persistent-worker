@@ -75,6 +75,7 @@ import GHC.Unit.Home.PackageTable (lookupHpt)
 import GHC.Unit.Module.Graph (mgModSummaries, mgModSummaries')
 import GHC.Unit.Module.Location (ModLocation (..))
 import GHC.Unit.Module.ModSummary (ModSummary (..))
+import GhcServer.Log (newLogger)
 import GhcServer.Build.BytecodeMirror (
   MirrorLinkable,
   homeModBytecodeLinkable,
@@ -82,7 +83,7 @@ import GhcServer.Build.BytecodeMirror (
   mirrorSourceFor,
   rehydrateLinkable,
   )
-import GhcWorker.Executor.Client (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
+import Internal.Executors.Client (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
 import Internal.Executor.Load (planLinkables)
 import GhcWorker.Executors.Plan (displayPlanError, executePlanned, showHomeModuleId)
 import Internal.Executor.PayloadArena (payloadSegmentPath, removeSegment)
@@ -107,9 +108,9 @@ import Numeric (readHex)
 import System.Process.Typed (getPid)
 import Types.Settings (Settings (..), defaultSettings)
 import Types.State (WorkerState (..))
+import Types.Executors.Process (ExecutorProcess (..), displayExecutorProcessError)
 import Types.Executors.State (
   ExecutorState (..),
-  ExecutorProcess (..),
   ExecutorsState (..),
   PayloadArena (..),
   PayloadCache (..),
@@ -315,8 +316,9 @@ executorId = "gbc"
 -- | The executor environment, with its sockets under the project directory.
 newExecutorEnv :: MVar WorkerState -> GbcTransportOptions -> IO ExecutorsEnv
 newExecutorEnv worker options = do
+  logger <- newLogger True
   executors <- newMVar (newExecutorsState (toOsPath options.project))
-  pure ExecutorsEnv {worker, executors, publishEvent = const (pure ()), transport = grpcTransport}
+  pure ExecutorsEnv {worker, logger, executors, publishEvent = const (pure ()), transport = grpcTransport}
 
 -- | Spawn the executor, register it in the state (replacing and stopping a previous one) and wait for its socket.
 spawnRegistered :: ExecutorsEnv -> GbcTransportOptions -> IO ()
