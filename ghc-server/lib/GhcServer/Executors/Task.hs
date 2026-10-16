@@ -35,12 +35,11 @@ import GHC.Unit.Home.ModInfo (HomeModInfo (..))
 import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface (mi_exports)
 import GhcServer.Executors.Manage (respawnExecutor)
-import GhcWorker.Executors.Plan (PlanError (..), displayPlanError, executePlanned)
+import GhcWorker.Executors.Plan (executePlanned, needsRespawn)
 import GhcServer.Build.Process (outputTaskResult)
 import Internal.Executor.PayloadArena (payloadSegmentPath)
+import Types.Executor.Protocol (CallError (..), CallResult, displayCallError)
 import Types.ExecutorPlan (EntryKind (..), ExecutorPlan, PayloadTransport (..), describePlan)
-import GhcServer.Evaluate.ProcessEval (ExecutorCall (..))
-import Types.ProcessEval (EvalOutcome (..), ProcessEvalOutput (..), ProcessEvalResult (..))
 import GhcServer.Data.Unit (Unit (..), unitId)
 import GhcServer.Log (instrumentLogger)
 import Internal.Evaluation.Result (ResultSort (..), classifyResult)
@@ -77,18 +76,18 @@ executeModuleTaskExecutor env executorId unit modName =
         Left err -> pure (Just (TaskFailed ("Executor for " ++ GHC.moduleNameString modName ++ " crashed: " ++ displayException err)), Nothing)
         Right (Left (PlanUnavailable err)) -> do
           logger.debug ("Executing " ++ GHC.moduleNameString modName ++ " in module mode: " ++ Text.unpack err)
-          executeModuleMode env executorId requestId unit modName
-        Right (Left err) -> pure (Just (TaskFailed (Text.unpack (displayExecutorsError err))), Nothing)
+          executeModuleMode env executorId unit modName
+        Right (Left err) -> pure (Just (TaskFailed (displayCallError err)), Nothing)
         Right (Right (plan, result)) -> do
           logger.debug ("Executed " ++ GHC.moduleNameString modName ++ " with " ++ describePlan plan)
-          outputTaskResult logger output
+          outputTaskResult logger (Right result)
   where
     root = (unitId unit.name, modName)
 
     runPlanned kind = do
       options <- executorGhcOptions env unit
       transport <- payloadTransport env
-      withRespawn env executorId (executePlanned ExecutePlan transport env.stateVar executorId options root "main" kind)
+      withRespawn env executorId (executePlanned transport env.stateVar executorId options [] root "main" kind)
 
     logger = instrumentLogger env.instrChan logCategory env.log
 
@@ -155,6 +154,20 @@ packageDbArgs = \case
   _ : rest -> packageDbArgs rest
   [] -> []
 
+-- | Ensure the executor runs, execute the action, and if the executor couldn't be reached or its session has
+-- incompatible options, respawn it and execute once more.
+withRespawn ::
+  BuildEnv ->
+  ExecutorId ->
+  IO (Either CallError (ExecutorPlan, CallResult)) ->
+  IO (Either CallError (ExecutorPlan, CallResult))
+withRespawn env executorId execute = do
+  seen <- ensureExecutor env executorId
+  execute >>= \case
+    result
+      | needsRespawn result -> respawnExecutor env executorId seen.incarnation *> execute
+      | otherwise -> pure result
+
 #else
 
 executeModuleTaskExecutor = executeModuleMode
@@ -168,6 +181,11 @@ executeModuleMode ::
   ExecutorId ->
   Unit ->
   GHC.ModuleName ->
-  IO (Maybe (TaskResult String), Maybe MemoryUsage)
-executeModuleMode env executorId requestId =
-  executeModuleTaskWith (const (callExecutor env executorId requestId)) env
+  IO (Maybe (TaskResult String), Maybe ProcessStats)
+executeModuleMode env executorId =
+  executeModuleTaskWith call env
+  where
+    -- Holding the call lock keeps a concurrent respawn from stopping the process during the call.
+    call _ config = do
+      handle <- ensureExecutor env executorId
+      withMVar handle.calls \ () -> callExecutor handle config

@@ -85,11 +85,10 @@ import GhcServer.Build.BytecodeMirror (
   )
 import Internal.Executors.Client (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
 import Internal.Executor.Load (planLinkables)
-import GhcWorker.Executors.Plan (displayPlanError, executePlanned, showHomeModuleId)
+import GhcWorker.Executors.Plan (executePlanned, showHomeModuleId)
 import Internal.Executor.PayloadArena (payloadSegmentPath, removeSegment)
 import Types.ExecutorPlan (EntryKind (..), ExecutorPlan (..), PayloadTransport (..), PlannedModule (..))
-import GhcServer.Evaluate.ProcessEval (ExecutorCall (..))
-import Types.ProcessEval (EvalOutcome (..), ProcessEvalOutput (..), ProcessEvalResult (..))
+import Types.Executor.Protocol (CallResult (..), Captured (..), EvalOutcome (..), displayCallError)
 import Internal.Session (simpleSessionWithDebugLog)
 import Internal.State (newState)
 import Internal.State.Make (storeModuleGraphNodes)
@@ -341,19 +340,19 @@ spawnRegistered env options = do
 -- | Run one round and check its result and the number of sent modules, returning whether both match.
 round_ :: MVar WorkerState -> GbcTransportOptions -> PayloadTransport -> String -> Int -> Int -> IO Bool
 round_ stateVar options transport label offset expectedSent = do
-  (result, seconds) <- timed (executePlanned ExecutePlan transport stateVar executorId transportOptions root "entry" EntryString)
+  (result, seconds) <- timed (executePlanned transport stateVar executorId transportOptions [] root "entry" EntryString)
   putStrLn ("[" ++ label ++ "] seconds: " ++ show seconds)
   case result of
-    Left err -> False <$ putStrLn ("[" ++ label ++ "] failed: " ++ Text.unpack (displayExecutorsError err))
+    Left err -> False <$ putStrLn ("[" ++ label ++ "] failed: " ++ displayCallError err)
     Right (plan, output) -> do
       let sent = showHomeModuleId . (.home) <$> plan.modules
-          value = either ("undecodable: " ++) outcomeValue (describe output)
+          value = outcomeValue output
       putStrLn ("[" ++ label ++ "] generation " ++ show plan.generation ++ ", sent: " ++ show sent)
       putStrLn ("[" ++ label ++ "] result: " ++ value)
       traverse_ (putStrLn . (("[" ++ label ++ "] child stderr: ") ++)) (childStderr output)
-      putStrLn ("[" ++ label ++ "] child heap: " ++ describeStats output.report.maxMemory)
-      childRss env.executors >>= traverse_ (putStrLn . ((("[" ++ label ++ "] child ") ++)))
-      childMappings env.executors >>= traverse_ (putStrLn . ((("[" ++ label ++ "] map ") ++)))
+      putStrLn ("[" ++ label ++ "] child heap: " ++ describeStats output.stats)
+      childRss stateVar >>= traverse_ (putStrLn . ((("[" ++ label ++ "] child ") ++)))
+      childMappings stateVar >>= traverse_ (putStrLn . ((("[" ++ label ++ "] map ") ++)))
       let ok = value == show (expectedEntry options.functions offset) && length sent == expectedSent
       unless ok (putStrLn ("[" ++ label ++ "] expected " ++ show expectedSent ++ " sent modules and result "
         ++ show (expectedEntry options.functions offset)))
@@ -361,17 +360,13 @@ round_ stateVar options transport label offset expectedSent = do
   where
     root = (stringToUnitId "unit1", mkModuleName "Entry")
 
-    describe output = either (Left . unpack) Right output.result
-
     outcomeValue r =
-      case (r.failure, r.report.result) of
-        (Nothing, Just v) -> v
+      case r.outcome of
+        Right (EvalSucceeded (Just v)) -> unpack v
         other -> show other
 
-    childStderr output =
-      case output.result of
-        Right r | not (Text.null r.evalStderr) -> Just (unpack r.evalStderr)
-        _ -> Nothing
+    childStderr r =
+      if Text.null r.captured.stderr then Nothing else Just (unpack r.captured.stderr)
 
 describeStats :: MemoryUsage -> String
 describeStats s =
