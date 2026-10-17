@@ -7,35 +7,48 @@
 -- 'Types.Api.ExecutorId'. The gRPC service is implemented in 'GhcWorker.Executor.Child'.
 module GhcServer.Executor.Child where
 
-import Control.Concurrent.MVar (MVar)
+import Common.Grpc.Executor.Server (serveGrpcExecutor)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import qualified Data.Aeson as Aeson
-import Data.ByteString (ByteString)
-import GhcServer.Build.ProcessChild (configInvalidResult, evalResult)
-import GhcWorker.Executor.Child (planResult, serveExecutor)
+import GhcServer.Build.ProcessChild (configInvalidResult, evalUncaptured)
+import GhcWorker.Run (ExecutorOptions (..), executorInfo, readExecutorSettings)
+import Internal.Executor.Evaluation (evaluatePlan, executorError)
 import Internal.Executor.Load (PlanSessionVar, newPlanSessionVar)
+import Internal.Executor.Output (Attach)
+import Internal.Executor.Run (serveTasks)
 import Internal.State (newState)
-import System.OsPath.Extra (OsPath)
-import Types.Executor.Protocol (CallResult, ExecutorCall (..))
-import Types.Settings (defaultSettings)
+import Options.Applicative (defaultPrefs, execParserPure, handleParseResult)
+import Types.Executor.Protocol (EvaluationResult, ExecutorTask (..), ExecutorError (..))
 import Types.State (WorkerState)
 
--- | Evaluate one encoded 'ExecutorCall' against the executor's persistent state.
-dispatchCall :: MVar WorkerState -> PlanSessionVar -> ByteString -> IO CallResult
-dispatchCall stateVar planVar payload =
-  either configInvalidResult dispatch (Aeson.eitherDecodeStrict' payload)
+-- | Evaluate one 'ExecutorTask' against the executor's persistent state.
+-- The output is captured by 'serveTasks'.
+-- Config tasks share the executor's 'Types.State.WorkerState' and are serialized with the given lock, whereas plans run
+-- concurrently.
+dispatchTask :: MVar () -> MVar WorkerState -> PlanSessionVar -> Attach -> ExecutorTask -> IO EvaluationResult
+dispatchTask moduleLock stateVar planVar attach = \case
+  EvaluateConfig value ->
+    withMVar moduleLock \ () -> either configInvalidResult (evalUncaptured stateVar) (decodeConfig value)
+  EvaluatePlan plan -> evaluatePlan planVar attach plan
+  EvaluateModule _ -> executorError (Unsupported "Evaluating a module task requires the ghc-worker executor")
   where
-    dispatch = \case
-      CallModule value -> either configInvalidResult (evalResult stateVar) (decodeConfig value)
-      CallPlan plan -> planResult planVar plan
-
     decodeConfig value =
       case Aeson.fromJSON value of
         Aeson.Error err -> Left err
         Aeson.Success config -> Right config
 
--- | Entry point of the @executor@ CLI mode: serve the @Executor@ service on the given socket until stdin closes.
-runExecutor :: OsPath -> IO ()
-runExecutor socket = do
-  stateVar <- newState defaultSettings
+-- | Entry point of the @executor@ CLI mode: serve the @Executor@ service on the given socket until stdin closes,
+-- using the settings that the spawning process wrote to a file, and prefixing log files with the name.
+runExecutor :: ExecutorOptions -> IO ()
+runExecutor ExecutorOptions {socket, name, settings = settingsFile} = do
+  settings <- readExecutorSettings settingsFile
+  stateVar <- newState settings
   planVar <- newPlanSessionVar
-  serveExecutor socket (dispatchCall stateVar planVar)
+  moduleLock <- newMVar ()
+  serveTasks settings name (dispatchTask moduleLock stateVar planVar) (serveGrpcExecutor socket)
+
+-- | Run the executor mode with the arguments following the @executor@ command, for executables with their own
+-- command line that relaunch themselves as executors.
+runExecutorArgs :: [String] -> IO ()
+runExecutorArgs args =
+  runExecutor =<< handleParseResult (execParserPure defaultPrefs executorInfo args)

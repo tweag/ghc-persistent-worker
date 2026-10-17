@@ -23,12 +23,11 @@ import Data.Text (Text)
 import GHC (mkModuleName)
 import GhcServer.Build (newBuildState)
 import GhcServer.Build.Compile (compileSingleModule)
-import GhcServer.Executors.Manage (callExecutor, executorEnv, terminateExecutor)
-import Internal.Executors.Lifecycle (acquireExecutor, respawnExecutor)
+import GhcServer.Executors.Manage (callExecutor, ensureExecutor, executorTransport, respawnExecutor, terminateExecutor)
 import GhcServer.Build.Metadata (runMetadata)
 import GhcServer.Build.Process (spawnProcessEval)
 import Internal.Log (newLogger)
-import Types.Log (newLog)
+import Types.Log (Logger (..), newLog)
 import Types.Executor.Protocol (displayCallError)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import Types.Executor.Protocol (CallError, CallResult (..), Captured (..), EvalOutcome (..))
@@ -58,26 +57,24 @@ import Types.CachedDeps (CachedDeps (..))
 import Types.Settings (defaultSettings)
 import Types.State (WorkerState (..))
 import Types.State.Make (MakeState (..))
-import Types.Executors.Process (ExecutorProcess (..))
-import Types.Executors.State (ExecutorState (..))
-import Internal.Executors.Env (lookupExecutorMVar)
-import Internal.Executors.Process (isRunning)
-import System.Process.Typed (getPid)
-import Control.Concurrent.MVar (MVar, modifyMVar_, readMVar)
+import Types.State.Executor (ExecutorHandle (..))
+import System.Process (getPid)
+import Control.Concurrent.MVar (MVar, readMVar)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf)
-import GhcServer.Executors.Task (executeModuleTaskExecutor)
-import Test.Data.Scheduler (TaskResult (..))
-import Types.FeatureFlags (Feature (FeatureExecutorPlans, FeatureLazyByteCode))
-import Types.Settings (defaultSettings, featureOn, setFeature)
+import Data.List (isPrefixOf)
 import GHC.Utils.Outputable (showPprUnsafe)
 import Data.Maybe (isJust)
+import Data.Traversable (for)
+import GHC.Unit.Home.Graph (lookupHug)
+import GHC.Unit.Home.ModInfo (HomeModInfo (..), HomeModLinkable (..))
+import GhcServer.Build.ProcessChild (runEval)
+import GhcServer.Data.Unit (Unit (..), unitId)
+import Internal.State (newState)
 
 #if defined(GBC)
 import GhcWorker.Executors.Plan (executePlanned, showHomeModuleId)
 import GhcServer.Executors.Task (executorGhcOptions, payloadTransport)
 import Types.ExecutorPlan (EntryKind (..), ExecutorPlan (..), PlannedModule (..))
-import GhcServer.Data.Unit (Unit (..), unitId)
 #endif
 
 -- ---------------------------------------------------------------------------
@@ -165,24 +162,20 @@ test_executorExecute =
       else do
         (buildEnv, cfg) <- compiledProject "ghc-server-executor"
         let executorId = ExecutorId "unit1"
-            env = executorEnv buildEnv
-        handle1 <- liftIO (acquireExecutor isRunning env executorId)
-        checkOutput =<< liftIO (callExecutor buildEnv executorId (RequestId 0) cfg)
-        handle2 <- liftIO (acquireExecutor isRunning env executorId)
-        checkOutput =<< liftIO (callExecutor buildEnv executorId (RequestId 0) cfg)
-        pid1 <- liftIO (getPid handle1.executor.process)
-        pid2 <- liftIO (getPid handle2.executor.process)
+        handle1 <- liftIO (ensureExecutor buildEnv executorId)
+        checkOutput =<< liftIO (callExecutor handle1 (RequestId 0) cfg)
+        handle2 <- liftIO (ensureExecutor buildEnv executorId)
+        checkOutput =<< liftIO (callExecutor handle2 (RequestId 0) cfg)
+        pid1 <- liftIO (getPid handle1.process)
+        pid2 <- liftIO (getPid handle2.process)
         annotate ("executor pids: " ++ show (pid1, pid2))
         assert (isJust pid1)
         pid1 === pid2
         replaced <- liftIO (respawnExecutor env executorId handle2)
         replacedPid <- liftIO (getPid replaced.executor.process)
         assert (replacedPid /= pid2)
-        -- A second respawn for the stale handle keeps the running replacement.
-        kept <- liftIO (respawnExecutor env executorId handle2)
-        keptPid <- liftIO (getPid kept.executor.process)
-        keptPid === replacedPid
-        checkOutput =<< liftIO (callExecutor buildEnv executorId (RequestId 0) cfg)
+        replaced.incarnation === handle2.incarnation + 1
+        checkOutput =<< liftIO (callExecutor replaced (RequestId 0) cfg)
         terminated <- liftIO (terminateExecutor buildEnv executorId)
         assert terminated
         registered <- liftIO (lookupExecutorMVar executorId buildEnv.executors)
@@ -216,14 +209,6 @@ recordingLogger = do
 test_executorStateReuse :: TestTree
 test_executorStateReuse =
   testProperty testName $ withTests 1 $ property $ test do
-    if featureOn FeatureLazyByteCode defaultSettings
-      then stateReuse
-      else annotate "skipping: lazy bytecode loading is not available in this build"
-  where
-    testName = "executor module mode reuses its state across calls" :: TestName
-
-stateReuse :: TestT IO ()
-stateReuse = do
     (_, cfg) <- compiledProject "ghc-server-executor-reuse"
     stateVar <- liftIO (newState defaultSettings)
     let
@@ -232,7 +217,7 @@ stateReuse = do
         outcome <- liftIO (runEval logger stateVar cfg)
         logLines <- liftIO messages
         annotate (label ++ " log:\n" ++ unlines logLines)
-        either (fail . show) checkReport outcome
+        outcome === Right (EvalSucceeded (Just "hello from subprocess"))
         bytecode <- liftIO (homeBytecode cfg stateVar)
         annotate (label ++ ": bytecode in HPT: " ++ show bytecode)
         pure (bytecode, length (filter (isPrefixOf "Loading lazy bytecode") logLines))
@@ -243,7 +228,8 @@ stateReuse = do
     annotate ("lazy loads: " ++ show (firstLoads, secondLoads))
     assert (firstLoads > 0)
     secondLoads === 0
-
+  where
+    testName = "executor module mode reuses its state across calls" :: TestName
 
 -- | A spawned executor streams 'ExecutorUpdate' events to the instrumentation channel, and an 'ExecutorGone' event
 -- follows its termination. Skipped under ghcid like 'test_executorExecute'.
@@ -298,7 +284,7 @@ test_executorPlanExecute =
             run = do
               options <- executorGhcOptions buildEnv cfg.unit
               transport <- payloadTransport buildEnv
-              executePlanned transport buildEnv.stateVar executorId options [] root "main" EntryString
+              executePlanned executorTransport transport buildEnv.stateVar executorId (RequestId 0) options [] root "main" EntryString
             planned = either (fail . displayCallError) pure
             sentModules plan = showHomeModuleId . (.home) <$> plan.modules
             check (plan, result) = do

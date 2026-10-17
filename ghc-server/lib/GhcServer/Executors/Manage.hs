@@ -9,8 +9,10 @@
 -- Spawning and respawning is implemented by "Internal.Executors.Lifecycle".
 module GhcServer.Executors.Manage where
 
-import BuckWorkerProto ()
+import Common.Grpc.Executor.Client (grpcTransport)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, readMVar)
+import Control.Lens (mapped, (%~), (.~))
+import Data.Function ((&))
 import qualified Data.Aeson as Aeson
 import Data.Foldable (traverse_)
 import qualified Data.Map.Strict as Map
@@ -19,50 +21,29 @@ import qualified Data.Text as Text
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Evaluate.ProcessEval (ProcessEvalConfig)
 import GhcServer.Log (emitEvent)
-import GhcServer.Path (socketDirName)
-import Internal.Executors.Client (callExecutorJson, rtsArgs, spawnExecutorWith, stopExecutor)
+import Internal.Executors.Env (ExecutorsEnv (..), executorLens, lookupExecutor)
 import qualified Internal.Executors.Lifecycle as Lifecycle
-import Internal.Executors.Lifecycle (ExecutorEnv (..), executorSocketName)
-import System.Directory.OsPath (createDirectoryIfMissing)
-import System.Environment (getExecutablePath)
-import System.OsPath.Extra (OsPath, toOsPath, (</>))
-import Types.Api (ExecutorId (..), ProcessStats (..))
-import Types.Executor.Protocol (CallError, CallResult, ExecutorCall (..))
-import Types.State (WorkerState (..))
-import Types.State.Executor (ExecutorHandle (..))
-
--- | The socket of the executor with the given id.
-executorSocket :: BuildEnv -> ExecutorId -> OsPath
-executorSocket env executorId =
-  env.projectRoot </> socketDirName </> toOsPath (executorSocketName executorId)
-
--- | Launch a new executor child, without waiting for it to become ready.
-spawnExecutor :: BuildEnv -> ExecutorId -> IO ExecutorHandle
-spawnExecutor env executorId = do
-  self <- getExecutablePath
-  createDirectoryIfMissing True (env.projectRoot </> socketDirName)
-  spawnExecutorWith self (rtsArgs env.executorRts) (executorSocket env executorId)
+import Internal.Executors.Process (stopExecutor)
+import Types.Api (ExecutorId (..), MemoryUsage (..), RequestId)
+import Types.Executor.Protocol (EvaluationResult, ExecutorTask (..), ExecutorsError)
+import Types.Executors.State (ExecutorState (..), ExecutorsState (..))
 
 -- | The environment of the shared executor lifecycle logic.
-executorEnv :: BuildEnv -> ExecutorEnv
+executorEnv :: BuildEnv -> ExecutorsEnv
 executorEnv env =
-  ExecutorEnv {stateVar = env.stateVar, emit = emitEvent env.instrChan, spawn = spawnExecutor env}
+  ExecutorsEnv {
+    worker = env.stateVar,
+    logger = env.log,
+    executors = env.executors,
+    publishEvent = emitEvent env.instrChan,
+    transport = grpcTransport
+  }
 
--- | Return the running executor for the given id, spawning (or respawning, if it died) one if necessary, and wait
--- until it serves its socket.
-ensureExecutor :: BuildEnv -> ExecutorId -> IO ExecutorHandle
-ensureExecutor =
-  Lifecycle.ensureExecutor . executorEnv
-
--- | Replace the executor for the given id with a fresh process, see 'Lifecycle.respawnExecutor'.
-respawnExecutor :: BuildEnv -> ExecutorId -> Int -> IO ExecutorHandle
-respawnExecutor =
-  Lifecycle.respawnExecutor . executorEnv
-
--- | Send one evaluation to an executor via its @Execute@ RPC.
-callExecutor :: ExecutorHandle -> ProcessEvalConfig -> IO (Either CallError CallResult)
-callExecutor handle config =
-  callExecutorJson handle (CallModule (Aeson.toJSON config))
+-- | Send one evaluation to an executor via its @Evaluate@ RPC, on behalf of the task with the given request id.
+-- Spawns the executor if necessary and respawns it once if it can't be reached.
+callExecutor :: BuildEnv -> ExecutorId -> RequestId -> ProcessEvalConfig -> IO (Either ExecutorsError EvaluationResult)
+callExecutor env executorId requestId config =
+  Lifecycle.runInExecutor (executorEnv env) executorId requestId (EvaluateConfig (Aeson.toJSON config))
 
 -- | Terminate the persistent executor subprocess identified by 'ExecutorId', if one is running, and remove it
 -- from the executors state. Returns whether an executor with that id was registered.

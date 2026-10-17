@@ -7,7 +7,7 @@
 -- writes @.gbc@ files, and stores the resulting home unit graph and module graph in its 'Types.State.WorkerState'
 -- like the build server would.
 -- It then spawns the given executable as a persistent executor ('GhcServer.Executor.Child') and runs the entry
--- via 'GhcWorker.Executors.Plan.executePlanned' in several rounds that exercise the delta planning:
+-- via 'Internal.Executors.Plan.executePlanned' in several rounds that exercise the delta planning:
 --
 -- 1. Fresh executor: the whole closure is sent (@Fat@, @Ffi@ with a foreign stub, @Entry@ importing @containers@).
 -- 2. Same request: nothing is sent.
@@ -83,12 +83,14 @@ import GhcServer.Build.BytecodeMirror (
   mirrorSourceFor,
   rehydrateLinkable,
   )
-import Internal.Executors.Client (awaitExecutor, rtsArgs, spawnExecutorWith, stopExecutor)
+import Internal.Executors.Process (spawnExecutorWith, stopExecutor, watchExecutor)
 import Internal.Executor.Load (planLinkables)
-import GhcWorker.Executors.Plan (executePlanned, showHomeModuleId)
+import Common.Grpc.Executor.Client (grpcTransport)
+import Internal.Executors.Plan (executePlanned, showHomeModuleId)
 import Internal.Executor.PayloadArena (payloadSegmentPath, removeSegment)
 import Types.ExecutorPlan (EntryKind (..), ExecutorPlan (..), PayloadTransport (..), PlannedModule (..))
-import Types.Executor.Protocol (CallResult (..), Captured (..), EvalOutcome (..), displayCallError)
+import Types.Evaluation.Report (EvalReport (..))
+import Types.Executor.Protocol (Captured (..), EvaluationResult (..), displayExecutorsError)
 import Internal.Session (simpleSessionWithDebugLog)
 import Internal.State (newState)
 import Internal.State.Make (storeModuleGraphNodes)
@@ -338,21 +340,21 @@ spawnRegistered env options = do
     settings = defaultSettings {executorRts = options.childRts}
 
 -- | Run one round and check its result and the number of sent modules, returning whether both match.
-round_ :: MVar WorkerState -> GbcTransportOptions -> PayloadTransport -> String -> Int -> Int -> IO Bool
-round_ stateVar options transport label offset expectedSent = do
-  (result, seconds) <- timed (executePlanned transport stateVar executorId transportOptions [] root "entry" EntryString)
+round_ :: ExecutorsEnv -> GbcTransportOptions -> PayloadTransport -> String -> Int -> Int -> IO Bool
+round_ env options transport label offset expectedSent = do
+  (result, seconds) <- timed (executePlanned env transport executorId (RequestId 0) transportOptions [] root "entry" EntryString)
   putStrLn ("[" ++ label ++ "] seconds: " ++ show seconds)
   case result of
-    Left err -> False <$ putStrLn ("[" ++ label ++ "] failed: " ++ displayCallError err)
+    Left err -> False <$ putStrLn ("[" ++ label ++ "] failed: " ++ Text.unpack (displayExecutorsError err))
     Right (plan, output) -> do
       let sent = showHomeModuleId . (.home) <$> plan.modules
           value = outcomeValue output
       putStrLn ("[" ++ label ++ "] generation " ++ show plan.generation ++ ", sent: " ++ show sent)
       putStrLn ("[" ++ label ++ "] result: " ++ value)
       traverse_ (putStrLn . (("[" ++ label ++ "] child stderr: ") ++)) (childStderr output)
-      putStrLn ("[" ++ label ++ "] child heap: " ++ describeStats output.stats)
-      childRss stateVar >>= traverse_ (putStrLn . ((("[" ++ label ++ "] child ") ++)))
-      childMappings stateVar >>= traverse_ (putStrLn . ((("[" ++ label ++ "] map ") ++)))
+      putStrLn ("[" ++ label ++ "] child heap: " ++ describeStats output.report.maxMemory)
+      childRss env.executors >>= traverse_ (putStrLn . ((("[" ++ label ++ "] child ") ++)))
+      childMappings env.executors >>= traverse_ (putStrLn . ((("[" ++ label ++ "] map ") ++)))
       let ok = value == show (expectedEntry options.functions offset) && length sent == expectedSent
       unless ok (putStrLn ("[" ++ label ++ "] expected " ++ show expectedSent ++ " sent modules and result "
         ++ show (expectedEntry options.functions offset)))
@@ -361,8 +363,8 @@ round_ stateVar options transport label offset expectedSent = do
     root = (stringToUnitId "unit1", mkModuleName "Entry")
 
     outcomeValue r =
-      case r.outcome of
-        Right (EvalSucceeded (Just v)) -> unpack v
+      case (r.failure, r.report.result) of
+        (Nothing, Just v) -> v
         other -> show other
 
     childStderr r =

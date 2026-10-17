@@ -27,16 +27,13 @@ import GhcServer.Build.SharedBytecode (bytecodeImportEntries, importSharedByteco
 import GhcServer.Cache (loadCachedUnit, loadCachedUnitAt, loadDepUnitPlans)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.BuildEvent (newBuildEvents)
-import GhcServer.Evaluate.ProcessEval (
-  ProcessEvalConfig (..),
-  ProcessEvalOptions (..),
-  )
+import GhcServer.Evaluate.ProcessEval (ProcessEvalConfig (..), ProcessEvalOptions (..))
 import GhcServer.Data.Unit (Project (..), Unit (..), UnitCache)
-import Types.Executor.Protocol (CallResult, Captured (..), EvalOutcome (..), SetupError (..))
-import GhcWorker.Executor.Child (finishResult, setupFailure)
 import GhcServer.Path (outputDirName, tmpDirName)
+import Internal.Executor.Evaluation (evaluationResultFromLogger, executorError)
 import Internal.Log (newLogger)
-import Internal.State (newState, updateMakeStateVar)
+import Internal.State (newState)
+import Internal.State.Linkables.Import (installImportLinkables)
 import Prelude hiding (log)
 import System.Directory.OsPath (createDirectoryIfMissing)
 import qualified System.IO as IO
@@ -47,6 +44,8 @@ import Types.Api (ModuleName (..), UnitName (..), toGhcModuleName)
 import qualified Types.Args as Args
 import Types.Args (emptyArgs)
 import Types.CachedDeps (CachedBuildPlan (..), CachedBuildPlans (..), CachedUnit (..), JsonFs (..))
+import Types.Evaluation.Report (EvalReport (..), EvalStatus (..), evalAborted, evalReport)
+import Types.Executor.Protocol (Captured (..), EvaluationResult (..), ExecutorError (..))
 import Types.Log (Logger (..), debugT, newLog)
 import Types.Settings (defaultSettings)
 import Types.State (WorkerState)
@@ -94,17 +93,18 @@ loadTransitiveModuleMap outputDir name unitCache =
 -- cross-unit imports resolve to cached interfaces instead of leaving the HPT missing them -- see
 -- 'loadTransitiveModuleMap'), and run 'GhcServer.Build.Execute.executeModuleTask'. All progress reporting goes
 -- to the given logger; the outcome is returned rather than written anywhere.
-runEval :: Logger -> MVar WorkerState -> ProcessEvalConfig -> IO (Either SetupError EvalOutcome)
+runEval :: Logger -> MVar WorkerState -> ProcessEvalConfig -> IO (Either ExecutorError EvalReport)
 runEval logger stateVar ProcessEvalConfig {projectRoot, unit, moduleName, sharedBytecodePath} = do
   debugT logger ("Evaluating " <> moduleName.text <> " in unit " <> unit.name.text)
   runExceptT (loadTransitiveModuleMap outputDir unit.name unit.cache) >>= \case
     Left err -> pure (Left (CacheUnreadable err))
     Right Nothing -> pure (Left CacheMissing)
     Right (Just moduleMap) -> do
+      debugT logger ("Restored module map with " <> pack (show (Map.size moduleMap)) <> " module(s)")
       buildEnv <- childBuildEnv
       let ext = emptyBuildExt {moduleMap}
-      traverse_ (installBytecodeImport buildEnv) sharedBytecodePath
-      Right . outcome <$> executeModuleTask buildEnv ext unit (toGhcModuleName moduleName) 0 Nothing
+      sessionHook <- traverse (importBytecode buildEnv) sharedBytecodePath
+      Right . outcome <$> executeModuleTask buildEnv ext unit (toGhcModuleName moduleName) 0 sessionHook
   where
     -- Restore mirrored bytecode from shared memory (if any was exported by the parent) and install a 'Linkables'
     -- implementation that rehydrates it lazily (see 'Internal.State.Linkables.Import.installImportLinkables'), only
@@ -124,9 +124,9 @@ runEval logger stateVar ProcessEvalConfig {projectRoot, unit, moduleName, shared
       pure (pure . installImportLinkables logger buildEnv.stateVar importVar)
 
     outcome = \case
-      Just (TaskSuccess payload) -> EvalSucceeded payload
-      Just (TaskFailed msg) -> EvalFailed (pack msg)
-      Nothing -> EvalNoEntry
+      Just (TaskSuccess payload) -> (evalReport (EvalFinished True)) {result = unpack <$> payload}
+      Just (TaskFailed msg) -> evalAborted (pack msg)
+      Nothing -> evalReport EvalNoEntry
 
     outputDir = projectRoot </> outputDirName
     tmpDir = projectRoot </> tmpDirName
@@ -169,18 +169,26 @@ resolveConfig = \case
   Nothing ->
     Aeson.eitherDecodeStrict' <$> ByteString.getContents
 
--- | Run one evaluation against the given 'Types.State.WorkerState' with a fresh in-memory logger, capturing the
--- stdout and stderr of everything it does, and assemble the 'CallResult'.
-evalResult :: MVar WorkerState -> ProcessEvalConfig -> IO CallResult
-evalResult stateVar config = do
+-- | Run one evaluation against the given 'Types.State.WorkerState' with a fresh in-memory logger and assemble the
+-- 'EvaluationResult', whose captured output is empty.
+-- Persistent executors capture the output of each call in 'Internal.Executor.Run.serveTasks'.
+evalUncaptured :: MVar WorkerState -> ProcessEvalConfig -> IO EvaluationResult
+evalUncaptured stateVar config = do
   logger <- newLogger <$> newLog Nothing
-  (stderr, (stdout, outcome)) <- hCapture [IO.stderr] (capture (runEval logger stateVar config))
-  finishResult logger Captured {stdout = pack stdout, stderr = pack stderr} outcome
+  outcome <- runEval logger stateVar config
+  evaluationResultFromLogger logger outcome
+
+-- | Run one evaluation like 'evalUncaptured', capturing the stdout and stderr of everything it does by redirecting
+-- the file descriptors.
+evalResult :: MVar WorkerState -> ProcessEvalConfig -> IO EvaluationResult
+evalResult stateVar config = do
+  (stderr, (stdout, result)) <- hCapture [IO.stderr] (capture (evalUncaptured stateVar config))
+  pure result {captured = Captured {stdout = pack stdout, stderr = pack stderr}}
 
 -- | The result for a call whose config could not be decoded.
-configInvalidResult :: String -> IO CallResult
+configInvalidResult :: String -> IO EvaluationResult
 configInvalidResult =
-  setupFailure . InvalidCall . pack
+  executorError . InvalidTask . pack
 
 -- | Run in the one-shot child process: evaluate the config read from a file or stdin against a fresh
 -- 'Types.State.WorkerState' and write the single JSON-encoded 'CallResult' to the restored stdout.

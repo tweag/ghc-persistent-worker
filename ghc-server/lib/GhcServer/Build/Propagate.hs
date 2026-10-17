@@ -51,7 +51,7 @@ import Test.Data.Scheduler (Phase (..), Propagated (..), SchedulerState (..), Ta
 import Types.Api (
   Event (..),
   HomeModule (..),
-  ProcessStats,
+  MemoryUsage,
   RequestId (..),
   Target (..),
   UnitName (..),
@@ -96,7 +96,7 @@ emitTaskStart env requestId target process = emitEvent env CompileStart {target,
 -- carries the RTS memory stats a subprocess execute task's child reported, 'Nothing' for every other task kind.
 -- @noMain@ is 'True' only for an execute task whose module has no @main@ (see 'dispatchTask''s 'ExecuteModule'
 -- case), 'False' for every other call site.
-emitTaskEnd :: BuildEnv -> RequestId -> Target -> TaskResult String -> Maybe ProcessStats -> Bool -> IO ()
+emitTaskEnd :: BuildEnv -> RequestId -> Target -> TaskResult String -> Maybe MemoryUsage -> Bool -> IO ()
 emitTaskEnd env requestId target result stats noMain = do
   emitEvent env CompileEnd {
     target,
@@ -109,7 +109,7 @@ emitTaskEnd env requestId target result stats noMain = do
     result = case result of
       TaskSuccess mResultStr -> Text.unpack <$> mResultStr
       TaskFailed _ -> Nothing,
-    processStats = stats,
+    maxMemory = stats,
     noMain,
     requestId
   }
@@ -176,7 +176,7 @@ dispatchTask env ext task =
         let
           target = moduleEventTarget name
           runExecute = case task.value.executor of
-            Just executorId -> executeModuleTaskExecutor env executorId unit name
+            Just executorId -> executeModuleTaskExecutor env executorId requestId unit name
             Nothing -> (, Nothing) <$> executeModuleTask env ext unit name requestId Nothing
         emitTaskStart env requestId target (isJust task.value.executor)
         (mResult, stats) <- runExecute

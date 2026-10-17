@@ -91,7 +91,7 @@ data ExecMode =
   |
   ExecEvaluate ProcessEvalOptions
   |
-  ExecExecutor OsPath
+  ExecExecutor ExecutorOptions
   |
   ExecGbcTransport GbcTransportOptions
   deriving stock (Show)
@@ -161,9 +161,7 @@ evaluateInfo =
 
 executorInfo :: ParserInfo ExecMode
 executorInfo =
-  ExecExecutor <$> info parser (progDesc "Run a persistent executor serving execute tasks until stdin closes")
-  where
-    parser = option readPath (long "socket" <> metavar "PATH" <> help "Unix socket to serve the executor on")
+  ExecExecutor <$> info (executorParser <**> helper) (progDesc "Run a persistent executor serving execute tasks until stdin closes")
 
 gbcTransportInfo :: ParserInfo ExecMode
 gbcTransportInfo =
@@ -207,7 +205,7 @@ runServer = do
     ExecServer raw -> either die pure =<< runExceptT (server =<< lift (resolveServerConfig raw))
     ExecCabalSetup cabalArgs -> cabalSetup cabalArgs
     ExecEvaluate options -> runProcessEval options
-    ExecExecutor socket -> runExecutor socket
+    ExecExecutor options -> runExecutor options
     ExecGbcTransport options -> runGbcTransport options
   where
     server :: ServerConfig -> ExceptT String IO ()

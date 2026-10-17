@@ -7,9 +7,9 @@ import Control.Concurrent.MVar (MVar, modifyMVar_, readMVar)
 import Control.Monad (forever)
 import Data.Aeson (eitherDecodeStrict, encode)
 import Data.Binary qualified as Binary
+import Data.Foldable (for_)
 import Data.ByteString (toStrict)
 import Data.ByteString.Lazy qualified as LBS
-import Data.Foldable (for_)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (pack)
@@ -77,7 +77,7 @@ triggerTask = \case
     pure (ApiFailure "Cannot trigger metadata")
   TaskTrigger {task = Build _rebuild} ->
     pure (ApiFailure "Cannot trigger build")
-  TaskTrigger {task = Execute _} ->
+  TaskTrigger {task = Execute {}} ->
     pure (ApiFailure "Cannot trigger execute")
 
 -- | Toggle a 'Feature' in 'WorkerState'.

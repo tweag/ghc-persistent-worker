@@ -14,7 +14,7 @@ import Test.ExecutorPlanTest (test_executorPlan)
 import Test.GbcTransportTest (test_gbcTransport)
 import Test.ScheduleTest (test_schedule)
 import Test.SchedulerTest (test_scheduler)
-import Test.SubprocessTest (test_executorEvents, test_executorExecute, test_subprocessExecute)
+import Test.SubprocessTest (test_executorEvents, test_executorExecute, test_executorStateReuse, test_subprocessExecute)
 #if defined(GBC)
 import Test.SubprocessTest (test_executorPlanExecute)
 #endif
@@ -33,6 +33,7 @@ tests =
     test_executorPlan,
     test_subprocessExecute,
     test_executorExecute,
+    test_executorStateReuse,
     test_executorEvents
 #if defined(GBC)
     ,
@@ -45,5 +46,6 @@ main = do
   args <- getArgs
   case args of
     ["eval"] -> runProcessEval ProcessEvalOptions {configFile = Nothing}
-    ["executor", "--socket", socket] -> runExecutor (toOsPath socket)
+    ["executor", "--socket", socket] -> runExecutor False (toOsPath socket)
+    ["executor", "--socket", socket, "--capture-stdio"] -> runExecutor True (toOsPath socket)
     _ -> defaultMain tests
