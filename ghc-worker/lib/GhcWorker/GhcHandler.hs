@@ -9,7 +9,6 @@ import Control.Exception (throwIO, try)
 #ifdef __DEBUG__
 import Control.Monad (when)
 #endif
-import Control.Monad.IO.Class (liftIO)
 import Data.Coerce (coerce)
 import Data.Functor ((<&>))
 import Data.Int (Int32)
@@ -20,7 +19,7 @@ import GHC (DynFlags (..), Ghc, ModIface, getSession)
 import GHC.Driver.DynFlags (GhcMode (..))
 import GHC.Driver.Monad (reflectGhc, reifyGhc)
 import GhcWorker.CompileResult (CompileResult (..), usedDepFiles, writeResult)
-import GhcWorker.Instrumentation (Hooks (..), InstrumentedHandler (..))
+import GhcWorker.Instrumentation (InstrumentedHandler (..))
 import Internal.AbiHash (AbiHash (..), showAbiHash)
 import Internal.Compile.Make (compileModuleWithDepsInHpt)
 #ifdef GHC_DEBUG
@@ -31,6 +30,7 @@ import Internal.Log (newLogger)
 import Internal.Metadata (computeMetadata)
 import Internal.Session (withGhcMakeModule, withGhcMakeSource)
 import Prelude hiding (log)
+import Types.Api (Events)
 import Types.Args (Args (..))
 import qualified Types.BuckArgs
 import Types.BuckArgs (BuckArgs, IsInterpreted (..), Mode (..), parseBuckArgs, toGhcArgs)
@@ -54,12 +54,10 @@ import Internal.State (dumpState)
 compileAndReadAbiHash ::
   GhcMode ->
   (TargetSpec -> Ghc (Maybe ModIface)) ->
-  Hooks ->
   BuckArgs ->
   TargetSpec ->
   Ghc (Maybe CompileResult)
-compileAndReadAbiHash ghcMode compile hooks args target = do
-  liftIO $ hooks.compileStart args (Just target)
+compileAndReadAbiHash ghcMode compile args target = do
   modifyGlobalFlags \ d -> d {ghcMode}
   compile target >>= traverse \ iface -> do
     hsc_env <- getSession
@@ -75,11 +73,11 @@ compileAndReadAbiHash ghcMode compile hooks args target = do
 -- single module for 'ModeCompile' (@-c@), or computing and writing the module graph to a JSON file for 'ModeMetadata'
 -- (@-M@).
 dispatch ::
-  Hooks ->
+  Events ->
   Env ->
   BuckArgs ->
   IO (Int32, Maybe TargetSpec)
-dispatch hooks env args =
+dispatch events env args =
   case args.mode of
     Just ModeCompile -> do
       compile >>= \case
@@ -88,7 +86,7 @@ dispatch hooks env args =
           writeResult args abiHash depFiles
           pure (0, Just target)
     Just ModeMetadata -> do
-      (success, target) <- computeMetadata env
+      (success, target) <- computeMetadata events env
       pure (if success then 0 else 1, target)
     Just m -> error ("worker: mode not implemented: " ++ show m)
     Nothing -> error "worker: no mode specified"
@@ -104,11 +102,11 @@ dispatch hooks env args =
       Nothing ->
         withGhcMakeSource env (withTarget compileHpt . TargetSource)
 
-    compileHpt = compileAndReadAbiHash CompManager compileModule hooks args
+    compileHpt = compileAndReadAbiHash CompManager compileModule args
 
     compileModule target = do
       fixedNodeFlags <- liftIO (readFixedNodeFlags env)
-      compileModuleWithDepsInHpt env.log fixedNodeFlags hooks.events target
+      compileModuleWithDepsInHpt env.log fixedNodeFlags events target
 
     withTarget f (target :: TargetSpec) =
       reifyGhc $ \session -> do
@@ -122,26 +120,19 @@ dispatch hooks env args =
 #endif
 
 processResult ::
-  Hooks ->
   Logger ->
   MVar WorkerState ->
   Either IOError (Int32, Maybe TargetSpec) ->
   IO ([String], Int32)
-processResult hooks logger _stateVar result = do
+processResult logger _stateVar result = do
 #if __DEBUG__
   when (exitCode /= 0) do
     dumpState logger _stateVar _exception
 #endif
   output <- logger.flush
-  hooks.compileFinish (hookPayload output)
   pure (output, exitCode)
   where
-    hookPayload output =
-      if exitCode == 0
-      then Just (target, output, exitCode)
-      else Nothing
-
-    ((exitCode, target), _exception) = case result of
+    ((exitCode, _target), _exception) = case result of
       Right out -> (out, Nothing)
       Left err -> ((1, Nothing), Just ("Exception: " ++ show err))
 
@@ -149,10 +140,7 @@ processResult hooks logger _stateVar result = do
 -- EPS for local dependency lookup.
 --
 -- Parses the request args from Buck, creates a new 'Log' and 'Env', and passes all of that to 'dispatch'.
--- Afterwards, extracts the log messages that GHC wrote to 'Log' and calls the instrumentation hook 'compileFinish',
--- providing the log and exit code.
---
--- If an exception was thrown, the hook is called without data.
+-- Afterwards, extracts the log messages that GHC wrote to 'Log' and returns them with the exit code.
 ghcHandler ::
   -- | first req lock hack
   MVar WorkerState ->
@@ -160,15 +148,15 @@ ghcHandler ::
   Maybe TraceId ->
   InstrumentedHandler
 ghcHandler state settings traceId =
-  InstrumentedHandler \ hooks -> GrpcHandler \ commandEnv argv -> do
+  InstrumentedHandler \ events -> GrpcHandler \ commandEnv argv -> do
     log <- newLogger <$> newLog traceId
     result <- try do
       buckArgs <- either parseError pure (parseBuckArgs commandEnv argv)
       args <- toGhcArgs buckArgs (Just settings)
       log.debug (unlines (coerce argv))
       let env = Env {log, state, args = args}
-      dispatch hooks env buckArgs
-    processResult hooks log state result
+      dispatch events env buckArgs
+    processResult log state result
   where
     parseError msg =
       throwIO (userError ("Parsing Buck args failed: " ++ msg))
