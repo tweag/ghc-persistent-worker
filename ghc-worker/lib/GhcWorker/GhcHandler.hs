@@ -25,7 +25,7 @@ import Internal.Compile.Make (compileModuleWithDepsInHpt)
 import Internal.Debug (debugSocketPath)
 #endif
 import Internal.DynFlags (modifyGlobalFlags)
-import Internal.Log (newLogger)
+import Internal.Log (loggerWithEvents)
 import Internal.Metadata (computeMetadata)
 import Internal.Session (withGhcMakeModule, withGhcMakeSource)
 import Prelude hiding (log)
@@ -145,7 +145,7 @@ ghcHandler ::
   InstrumentedHandler
 ghcHandler state traceId =
   InstrumentedHandler \ events -> GrpcHandler \ commandEnv argv -> do
-    log <- newLogger <$> newLog traceId
+    log <- loggerWithEvents events <$> newLog traceId
     result <- try do
       buckArgs <- either parseError pure (parseBuckArgs commandEnv argv)
       settings <- (.settings) <$> readMVar state
