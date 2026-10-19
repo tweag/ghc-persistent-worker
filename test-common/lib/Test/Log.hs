@@ -3,15 +3,13 @@ module Test.Log where
 import Control.Monad (when)
 import Data.Foldable (traverse_)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import GHC (Severity (..))
-import GHC.Types.Error (MessageClass (..))
 import GHC.Utils.Logger (LogAction)
 import GHC.Utils.Outputable (showPprUnsafe)
-import Internal.Log (dbg, decorateDiagnostic, renderLogMessage)
+import Internal.Log (dbg, renderLogMessage)
 import Prelude hiding (log)
 import Test.Data.TestLog (DiagnosticEntry (..), TestLog (..), emptyTestLog)
 import qualified Types.Log as Log
-import Types.Log (Logger (Logger))
+import Types.Log (LogLevel (..), Logger (Logger))
 
 modifyLog :: IORef a -> (a -> a) -> IO ()
 modifyLog logVar f =
@@ -26,19 +24,15 @@ testLogFlush logVar = do
 
 -- | Only process messages we care about: diagnostics and fatal errors.
 testGhcAction :: IORef TestLog -> LogAction
-testGhcAction logRef flags msg_class srcSpan msg = case msg_class of
-  MCOutput -> pure ()
-  MCDump -> pure ()
-  MCInteractive -> pure ()
-  MCInfo -> pure ()
-  MCFatal ->
-    modifyLog logRef \ TestLog {..} ->
-      TestLog {fatal = showPprUnsafe msg : fatal, ..}
-  MCDiagnostic SevIgnore _ _ -> pure ()
-  MCDiagnostic sev _rea code -> do
-    rendered <- renderLogMessage flags <$> decorateDiagnostic flags msg_class srcSpan msg
-    modifyLog logRef \ TestLog {..} ->
-      TestLog {diagnostics = DiagnosticEntry {code, severity = sev, rendered} : diagnostics, ..}
+testGhcAction logRef flags msg_class srcSpan msg =
+  renderLogMessage flags msg_class srcSpan msg >>= traverse_ \case
+    (Right LogFatal, rendered) ->
+      modifyLog logRef \ TestLog {..} ->
+        TestLog {fatal = rendered : fatal, ..}
+    (Left (severity, code), rendered) ->
+      modifyLog logRef \ TestLog {..} ->
+        TestLog {diagnostics = DiagnosticEntry {code, severity, rendered} : diagnostics, ..}
+    _ -> pure ()
 
 testLogger :: IORef TestLog -> Logger
 testLogger logVar =
