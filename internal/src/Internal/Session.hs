@@ -254,6 +254,6 @@ withGhcMakeModule interp target =
     maybeArg :: Maybe a -> (b -> a -> IO b) -> b -> IO b
     maybeArg arg f z = fromMaybe z <$> traverse (liftIO . f z) arg
 
-    (targetSpec, setTarget)
-      | Interpreted <- interp = (TargetModuleInterp, mkTargetAsInterpreted target.module_)
-      | otherwise = (TargetModule, id)
+    targetSpec
+      | Interpreted <- interp = TargetModuleInterp
+      | otherwise = TargetModule
