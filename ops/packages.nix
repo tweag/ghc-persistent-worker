@@ -197,6 +197,7 @@
           "ghc-boot"
           "hashable"
           "lens"
+          "stm"
           "temporary"
           "text"
           "time"
