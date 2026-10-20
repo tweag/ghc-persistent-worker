@@ -193,6 +193,7 @@
           "text"
           "time"
           "transformers"
+          "typed-process"
         ];
         source-dirs = "src";
         ghc-options = ["-O2"];

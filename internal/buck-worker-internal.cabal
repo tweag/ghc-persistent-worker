@@ -95,6 +95,8 @@ library
                       Internal.Evaluation
                       Internal.Evaluation.Result
                       Internal.Executor.Evaluation
+                      Internal.Executors.Process
+                      Internal.Executors.Env
                       Internal.Json
                       Internal.Log
                       Internal.Memory
@@ -128,7 +130,8 @@ library
                       temporary,
                       text,
                       time,
-                      transformers
+                      transformers,
+                      typed-process
     default-language: GHC2021
     default-extensions:
       BlockArguments,
