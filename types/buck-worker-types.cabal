@@ -51,6 +51,7 @@ library
     Types.Evaluation.Module
     Types.Evaluation.Report
     Types.Executor.Protocol
+    Types.Executor.Transport
     Types.FeatureFlags
     Types.BuildPlan.Incremental
     Types.Grpc
