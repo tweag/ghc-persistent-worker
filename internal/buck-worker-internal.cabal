@@ -120,6 +120,7 @@ library
                       Internal.Executor.Evaluation
                       Internal.Executor.GbcBuffer
                       Internal.Executor.Load
+                      Internal.Executor.Output
                       Internal.Executor.PayloadArena
                       Internal.Executor.Run
                       Internal.Executor.Status
