@@ -218,10 +218,11 @@ withGhcMakeSource env =
 withGhcMakeModule ::
   IsInterpreted ->
   ModuleTarget ->
+  Maybe (HscEnv -> IO ()) ->
   Env ->
   (TargetSpec -> Ghc (Maybe a)) ->
   IO (Maybe a)
-withGhcMakeModule interp target =
+withGhcMakeModule interp target sharedBytecodeHook =
   withGhc \ env srcs run -> do
     dflags0 <- getSessionDynFlags
     ensureNoArgs srcs
@@ -235,8 +236,13 @@ withGhcMakeModule interp target =
         restoreCachedHomeUnit env dflags0,
         setSessionModuleGraph,
         setActiveUnit,
-        restoreCachedModules env
+        restoreCachedModules env,
+        installSharedBytecode
       ]
+
+    installSharedBytecode (state, hsc_env) = do
+      traverse_ ($ hsc_env) sharedBytecodeHook
+      pure (state, hsc_env)
 
     restoreCachedHomeUnit env dflags0 =
       maybeArg env.args.homeUnit $

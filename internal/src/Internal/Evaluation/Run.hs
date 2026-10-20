@@ -72,7 +72,7 @@ withHomeUnit args use =
 evaluateDirectly :: Env -> ModuleEvaluation -> IO EvalReport
 evaluateDirectly env ModuleEvaluation {target, expression} =
   withHomeUnit env.args \ homeUnit ->
-    toReport <$> withGhcMakeModule Interpreted target env (const (Just <$> run homeUnit))
+    toReport <$> withGhcMakeModule Interpreted target Nothing env (const (Just <$> run homeUnit))
   where
     toReport = \case
       Nothing ->
