@@ -63,7 +63,7 @@ triggerTask = \case
     pure (ApiFailure "Cannot trigger metadata")
   TaskTrigger {task = Build _rebuild} ->
     pure (ApiFailure "Cannot trigger build")
-  TaskTrigger {task = Execute} ->
+  TaskTrigger {task = Execute {}} ->
     pure (ApiFailure "Cannot trigger execute")
 
 -- | Toggle a 'Feature' in 'WorkerState'.
@@ -86,6 +86,8 @@ apiRequest stateVar = \case
     pure (ApiFailure "Cleaning not supported")
   ToggleFeature {feature} ->
     ApiSuccess () <$ toggleFeature stateVar feature
+  TerminateExecutor {} ->
+    pure (ApiFailure "Executor subprocesses not supported by this worker")
 
 -- | Implementation of the @Api@ method.
 api ::
