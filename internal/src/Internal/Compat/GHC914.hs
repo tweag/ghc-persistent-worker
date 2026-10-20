@@ -2,12 +2,20 @@
 
 module Internal.Compat.GHC914 where
 
-import GHC (Located, ModIface, ModSummary, ModuleGraph, ModuleName, PkgQual)
+import GHC (DynFlags, InteractiveImport (..), Located, ModIface, ModSummary, Module, ModuleGraph, ModuleName, PkgQual)
+import GHC.Driver.Config (initEvalOpts)
 import GHC.Driver.Env (HscEnv (..))
+import GHCi.Message (EvalOpts)
 import qualified GHC.Driver.Session as GHC
 import GHC.Iface.Syntax (IfaceBindingX, IfaceMaybeRhs, IfaceTopBndrInfo)
 import GHC.LanguageExtensions (Extension)
 import GHC.Unit.Module.Graph (NodeKey)
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,12,0,0)
+
+import GHC.Driver.Config (EvalStep (..))
+
+#endif
 
 #if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
 
@@ -52,9 +60,14 @@ impliedXFlags =
       On dep -> (ext, True, dep)
       Off dep -> (ext, False, dep)
 
+-- | An interactive context import for a whole module.
+moduleImport :: Module -> InteractiveImport
+moduleImport = IIModule
+
 #else
 
 import Control.Monad (forM)
+import GHC (moduleName)
 import GHC.Unit.Module.Graph (ModuleGraph (..), ModuleGraphNode (..), ModuleNodeInfo (..))
 
 #if defined(MWB)
@@ -103,5 +116,20 @@ mapMGM f = mgMapM $ \mni -> case mni of
 
 impliedXFlags :: [(Extension, Bool, Extension)]
 impliedXFlags = GHC.impliedXFlags
+
+moduleImport :: Module -> InteractiveImport
+moduleImport = IIModule . moduleName
+
+#endif
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,12,0,0)
+
+initEvalOptsNoStep :: DynFlags -> EvalOpts
+initEvalOptsNoStep dflags = initEvalOpts dflags EvalStepNone
+
+#else
+
+initEvalOptsNoStep :: DynFlags -> EvalOpts
+initEvalOptsNoStep dflags = initEvalOpts dflags False
 
 #endif
