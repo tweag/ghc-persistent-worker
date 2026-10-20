@@ -3,6 +3,7 @@
 module Internal.Compile.Make where
 
 import Control.Concurrent.MVar (readMVar)
+import Data.Function ((&))
 import qualified GHC
 import GHC (
   DynFlags (..),
@@ -38,8 +39,8 @@ import GHC.Utils.TmpFs (TmpFs, cleanCurrentModuleTempFiles, keepCurrentModuleTem
 import qualified Data.Map.Strict as Map
 import Internal.Compat.GHC914 (hscModuleGraph)
 import Internal.Compile.Phase (withPhaseEvents, withTaskEvents)
+import Internal.Compile.TopEnv (withFullTopEnv)
 import Internal.Debug (pprModuleFull)
-import Internal.DynFlags (mkTargetAsInterpreted)
 import Internal.DynFlags (modifyGlobalFlags)
 import Internal.Error (eitherMessages, noteGhc)
 import Internal.Log (logTimedD)
@@ -173,15 +174,19 @@ compileModuleWithDepsInHpt logger fixedNodeFlags events target =
     hsc_env <- getSession
     hmi <- liftIO $ withTaskEvents logger events target do
       summary <- ensureSummary logger fixedNodeFlags hsc_env target
-      let hsc_env'
-            | TargetModuleInterp _ <- target = mkTargetAsInterpreted (ms_mod summary) hsc_env
-            | otherwise = hsc_env
-      result <- compileOne (withPhaseEvents events target hsc_env') (forceRecomp summary) 1 100000 Nothing (HomeModLinkable Nothing Nothing)
-      cleanCurrentModuleTempFilesMaybe (hsc_logger hsc_env') (hsc_tmpfs hsc_env') summary.ms_hspp_opts
-      pure result
+      ensureTopEnv hsc_env \ hsc_env1 -> do
+        result <- compileOne (withPhaseEvents events target hsc_env1) (forceRecomp summary) 1 100000 Nothing (HomeModLinkable Nothing Nothing)
+        cleanCurrentModuleTempFilesMaybe (hsc_logger hsc_env1) (hsc_tmpfs hsc_env1) summary.ms_hspp_opts
+        pure result
     liftIO $ hscInsertHPT hmi hsc_env
     pure (Just hmi.hm_iface)
   where
     -- This bypasses another recompilation check in 'compileOne'
     forceRecomp summary =
       summary {ms_hspp_opts = gopt_set summary.ms_hspp_opts Opt_ForceRecomp}
+
+    -- For 'TargetModuleInterp', install a static plugin that captures the module's real top-level environment during
+    -- typechecking, so it can be used to patch @mi_top_env@ on the resulting interface after compilation.
+    ensureTopEnv
+      | TargetModuleInterp _ <- target = withFullTopEnv
+      | otherwise = (&)
