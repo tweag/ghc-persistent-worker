@@ -97,6 +97,7 @@ library
                       Internal.Executor.Evaluation
                       Internal.Executors.Process
                       Internal.Executors.Env
+                      Internal.Executors.Lifecycle
                       Internal.Json
                       Internal.Log
                       Internal.Memory
@@ -123,10 +124,13 @@ library
                       flatparse,
                       filepath,
                       file-io,
+                      generic-lens,
                       ghc,
                       ghc-boot,
                       ghci,
                       hashable,
+                      lens,
+                      stm,
                       temporary,
                       text,
                       time,

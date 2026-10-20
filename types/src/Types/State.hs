@@ -2,6 +2,7 @@ module Types.State where
 
 import Data.Set (Set)
 import GHC (HscEnv)
+import GHC.Generics (Generic)
 import System.OsPath (OsPath)
 import Types.Settings (Settings)
 import Types.State.Make (MakeState (..))
@@ -22,3 +23,4 @@ data WorkerState =
     -- | Settings, allowed to be changed at runtime through API requests.
     settings :: Settings
   }
+  deriving stock (Generic)
