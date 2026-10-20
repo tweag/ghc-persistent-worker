@@ -50,6 +50,7 @@ library
     Types.Env
     Types.Evaluation.Module
     Types.Evaluation.Report
+    Types.Executor.Protocol
     Types.FeatureFlags
     Types.BuildPlan.Incremental
     Types.Grpc
