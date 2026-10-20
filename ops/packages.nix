@@ -189,6 +189,7 @@
           "ghci"
           "ghc-boot"
           "hashable"
+          "temporary"
           "text"
           "time"
           "transformers"
@@ -225,6 +226,7 @@
         enable = true;
         dependencies = [
           "aeson"
+          "async"
           "binary"
           "bytestring"
           "containers"
@@ -236,6 +238,7 @@
           "os-string"
           "split"
           "text"
+          "typed-process"
         ];
         source-dirs = "src";
         ghc-options = ["-O2"];
