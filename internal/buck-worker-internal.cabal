@@ -94,6 +94,7 @@ library
                       Internal.Error
                       Internal.Evaluation
                       Internal.Evaluation.Result
+                      Internal.Executor.Evaluation
                       Internal.Json
                       Internal.Log
                       Internal.Memory
