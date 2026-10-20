@@ -26,7 +26,7 @@ startRequest var =
 
 -- | A request handler that is aware of instrumentation.
 newtype InstrumentedHandler =
-  InstrumentedHandler { create :: Events -> GrpcHandler }
+  InstrumentedHandler { create :: Events -> RequestId -> GrpcHandler }
 
 -- | Register a newly started job by incrementing the active job count.
 startJob ::
@@ -66,7 +66,7 @@ withInstrumentation instrChan status stateVar handler =
     bracket_ (startJob status) (finishJob status) do
       requestId <- startRequest status
       let events = eventsForRequest requestId (writeChan instrChan)
-      result <- (handler.create events).run commandEnv argv
+      result <- (handler.create events requestId).run commandEnv argv
       stats <- mkStats state
       writeChan instrChan stats
       pure result
@@ -80,5 +80,5 @@ toGrpcHandler ::
   Maybe (Chan Event) ->
   GrpcHandler
 toGrpcHandler createHandler status stateVar = \case
-  Nothing -> createHandler.create eventsNoop
+  Nothing -> createHandler.create eventsNoop 0
   Just instrChan -> withInstrumentation instrChan status stateVar createHandler

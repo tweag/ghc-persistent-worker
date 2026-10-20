@@ -1,7 +1,8 @@
 module GhcWorker.GhcHandler where
 
 import Common.Grpc (GrpcHandler (..))
-import Control.Concurrent (MVar, readMVar)
+import Common.Grpc.Executor.Client (grpcTransport)
+import Control.Concurrent (MVar)
 import Control.Exception (throwIO, try)
 import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
@@ -12,18 +13,22 @@ import GHC (Ghc, ModIface, getSession)
 import GHC.Driver.Monad (reflectGhc, reifyGhc)
 import GhcWorker.CompileResult (CompileResult (..), usedDepFiles, writeResult)
 import GhcWorker.Debug (dumpState, withGhcDebug)
+import GhcWorker.Evaluation (validateEvaluationArgs)
 import GhcWorker.Instrumentation (InstrumentedHandler (..))
 import Internal.AbiHash (AbiHash (..), showAbiHash)
 import Internal.Compile.Make (compileModuleWithDepsInHpt, readFixedNodeFlags)
+import Internal.Evaluation.Run (evaluateModule)
 import Internal.Log (loggerWithEvents)
 import Internal.Metadata (computeMetadata)
 import Internal.Session (withGhcMakeModule, withGhcMakeSource)
+import Internal.State (readSettings)
 import Prelude hiding (log)
-import Types.Api (Events)
+import Types.Api (Events, RequestId)
 import Types.Args (Args (..))
 import qualified Types.BuckArgs
 import Types.BuckArgs (BuckArgs, IsInterpreted (..), Mode (..), parseBuckArgs, toGhcArgs)
 import Types.Env (Env (..))
+import Types.Executors.State (ExecutorsState)
 import Types.Grpc (RequestArgs (..))
 import Types.Log (Logger (..), TraceId, newLog)
 import Types.State (WorkerState (..))
@@ -52,9 +57,11 @@ compileAndReadAbiHash compile args target = do
 dispatch ::
   Events ->
   Env ->
+  MVar ExecutorsState ->
+  RequestId ->
   BuckArgs ->
   IO (Int32, Maybe TargetSpec)
-dispatch events env args =
+dispatch events env executors requestId args =
   case args.mode of
     Just ModeCompile -> do
       compile >>= \case
@@ -65,11 +72,15 @@ dispatch events env args =
     Just ModeMetadata -> do
       (success, target) <- computeMetadata events env
       pure (if success then 0 else 1, target)
+    Just ModeEvaluate ->
+      either pure evaluate =<< validateEvaluationArgs env
     Just m -> error ("worker: mode not implemented: " ++ show m)
     Nothing -> error "worker: no mode specified"
   where
     failedTarget =
       (if args.interp == Interpreted then TargetModuleInterp else TargetModule) <$> env.args.moduleTarget
+
+    evaluate = evaluateModule events env executors grpcTransport requestId
 
     compile = case env.args.moduleTarget of
       Just target -> do
@@ -115,18 +126,19 @@ processResult logger stateVar result = do
 -- Afterwards, extracts the log messages that GHC wrote to 'Log' and returns them with the exit code.
 ghcHandler ::
   MVar WorkerState ->
+  MVar ExecutorsState ->
   Maybe TraceId ->
   InstrumentedHandler
-ghcHandler state traceId =
-  InstrumentedHandler \ events -> GrpcHandler \ commandEnv argv -> do
+ghcHandler state executors traceId =
+  InstrumentedHandler \ events requestId -> GrpcHandler \ commandEnv argv -> do
     log <- loggerWithEvents events <$> newLog traceId
     result <- try do
       buckArgs <- either parseError pure (parseBuckArgs commandEnv argv)
-      settings <- (.settings) <$> readMVar state
+      settings <- readSettings state
       args <- toGhcArgs buckArgs (Just settings)
       log.debug (unlines (coerce argv))
-      let env = Env {log, state, args = args}
-      dispatch events env buckArgs
+      let env = Env {log, state, args}
+      dispatch events env executors requestId buckArgs
     processResult log state result
   where
     parseError msg =

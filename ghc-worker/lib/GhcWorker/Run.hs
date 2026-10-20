@@ -11,7 +11,7 @@ import GhcWorker.GhcHandler (ghcHandler)
 import GhcWorker.Grpc (ghcMethods)
 import GhcWorker.Instrumentation (WorkerStatus (..), toGrpcHandler)
 import GhcWorker.Orchestration (runCentralGhcSpawned)
-import Internal.State (newState)
+import Internal.State (newState, withExecutorsState)
 import Network.GRPC.Server.Protobuf (ProtobufMethodsOf)
 import Network.GRPC.Server.StreamType (Methods)
 import Options.Applicative (
@@ -38,6 +38,7 @@ import Types.Log (TraceId (..))
 import Types.Orchestration (ServerSocketPath (..), serverSocketFromPath)
 import Types.Settings (Settings (..), defaultExecutorRts, defaultSettings, featureOn, parseByteSize, setFeature)
 import Types.State (WorkerState (..))
+import Types.Executors.State (ExecutorsState)
 
 -- | Global options for the worker, passed when the process is started, in contrast to request options stored in
 -- 'BuckArgs'.
@@ -52,8 +53,8 @@ data CliOptions =
   deriving stock (Eq, Show)
 
 -- | Parser for runtime feature flags.
-featureFlagsParser :: Parser Settings
-featureFlagsParser =
+settingsParser :: Parser Settings
+settingsParser =
   applyFlags <$> many (
     (option (flagOption True) (long "enable" <> metavar "FEATURE" <> help "Enable an optional feature"))
     <|>
@@ -89,7 +90,7 @@ executorRtsParser =
 cliOptionsParser :: Parser CliOptions
 cliOptionsParser = do
   serve <- serverSocketFromPath . toOsPath <$> strOption (long "serve" <> metavar "SOCKET" <> help "Socket path for the GHC server")
-  settings <- featureFlagsParser
+  settings <- settingsParser
   maxBytecode <- maxBytecodeParser
   executorRts <- executorRtsParser
   pure CliOptions {serve, settings = settings {lazyByteCodeCacheLimit = maxBytecode, executorRts}}
@@ -101,23 +102,27 @@ cliOptionsParserInfo =
 
 -- | Construct the @worker@ service for the persistent worker.
 -- Instrumentation is only active if the feature flag is enabled.
+--
+-- TODO pull Settings from WorkerState
 createMethods ::
   Settings ->
   MVar WorkerState ->
+  MVar ExecutorsState ->
   MVar WorkerStatus ->
   Maybe TraceId ->
   IO (Methods IO (ProtobufMethodsOf Worker))
-createMethods settings state status traceId = do
+createMethods settings state executors status traceId = do
   instrChan <- if featureOn FeatureInstrument settings then Just <$> newChan else pure Nothing
-  pure (ghcMethods state instrChan (toGrpcHandler (ghcHandler state traceId) status state instrChan))
+  pure (ghcMethods state instrChan (toGrpcHandler (ghcHandler state executors traceId) status state instrChan))
 
 -- | Main function for running the default persistent worker using the provided server socket path and CLI options.
 runWorker :: CliOptions -> IO ()
 runWorker CliOptions {serve, settings} = do
-  state <- newState settings
-  status <- newMVar WorkerStatus {active = 0, nextRequestId = 0}
-  methods <- createMethods settings state status traceId
-  runCentralGhcSpawned methods serve
+  withExecutorsState \ executors -> do
+    state <- newState settings
+    status <- newMVar WorkerStatus {active = 0, nextRequestId = 0}
+    methods <- createMethods settings state executors status traceId
+    runCentralGhcSpawned methods serve
   where
     traceId = if null serve.traceId then Nothing else Just (TraceId serve.traceId)
 
