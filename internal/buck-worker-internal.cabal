@@ -133,6 +133,7 @@ library
                       ghc-boot,
                       ghci,
                       hashable,
+                      temporary,
                       text,
                       time,
                       transformers
