@@ -29,13 +29,14 @@ import Options.Applicative (
   option,
   progDesc,
   strOption,
+  value,
   (<**>),
   )
 import System.OsPath.Extra (toOsPath)
 import Types.FeatureFlags (Feature (..), parseFeatureFlag)
 import Types.Log (TraceId (..))
 import Types.Orchestration (ServerSocketPath (..), serverSocketFromPath)
-import Types.Settings (Settings (..), defaultSettings, featureOn, parseByteSize, setFeature)
+import Types.Settings (Settings (..), defaultExecutorRts, defaultSettings, featureOn, parseByteSize, setFeature)
 import Types.State (WorkerState (..))
 
 -- | Global options for the worker, passed when the process is started, in contrast to request options stored in
@@ -76,12 +77,22 @@ maxBytecodeParser =
       )
     )
 
+executorRtsParser :: Parser [String]
+executorRtsParser =
+  words <$> strOption (
+    long "executor-rts"
+    <> metavar "OPTS"
+    <> help "RTS options for executor processes, separated by spaces"
+    <> value (unwords defaultExecutorRts)
+  )
+
 cliOptionsParser :: Parser CliOptions
 cliOptionsParser = do
   serve <- serverSocketFromPath . toOsPath <$> strOption (long "serve" <> metavar "SOCKET" <> help "Socket path for the GHC server")
-  features0 <- featureFlagsParser
+  settings <- featureFlagsParser
   maxBytecode <- maxBytecodeParser
-  pure CliOptions {serve, settings = features0 {lazyByteCodeCacheLimit = maxBytecode}}
+  executorRts <- executorRtsParser
+  pure CliOptions {serve, settings = settings {lazyByteCodeCacheLimit = maxBytecode, executorRts}}
 
 cliOptionsParserInfo :: ParserInfo CliOptions
 cliOptionsParserInfo =
