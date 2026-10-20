@@ -256,9 +256,12 @@
       library = {
         enable = true;
         dependencies = [
+          "aeson"
           "buck-worker-types"
           "buck-worker-proto"
+          "bytestring"
           "containers"
+          "extra"
           "grapesy"
           "text"
         ];
