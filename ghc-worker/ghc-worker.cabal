@@ -134,6 +134,7 @@ test-suite ghc-worker-test
     ExtraLibsTest,
     ByteCodeCacheTest,
     CacheUnitsTest,
+    CallbackHandleTest,
     DepFilesTest,
     ExecutorTest,
     ExtUnitResumeTest,
