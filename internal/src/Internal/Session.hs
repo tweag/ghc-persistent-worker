@@ -92,13 +92,15 @@ ensureSession env =
     newEnv <- maybe new prepReused state.baseSession
     pure (state {baseSession = Just newEnv}, newEnv)
   where
-    new = do
-      hsc_env <- initHscEnv env.args.topdir
-      pure (installLinkables env.log env.state hsc_env)
+    new = install <$> initHscEnv env.args.topdir
+
+    -- The 'Linkables' implementation captures the logger, so it is reinstalled for each request in order to log to the
+    -- current request's logger rather than to the one of the request that created the base session.
+    install = installLinkables env.log env.state
 
     prepReused hsc_env = do
       hsc_tmpfs <- initTmpFs
-      pure hsc_env {hsc_tmpfs}
+      pure (install hsc_env {hsc_tmpfs})
 
 runGhc :: Session -> Ghc a -> IO a
 runGhc = flip unGhc
