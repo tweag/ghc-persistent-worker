@@ -54,7 +54,7 @@ import GHC.Unit.Module.Location (addBootSuffix)
 import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface (IfaceTopEnv (..), set_mi_top_env)
 import GHC.Unit.Module.WholeCoreBindings (WholeCoreBindings (..))
-import GHC.Utils.Outputable (ppr, ($+$))
+import GHC.Utils.Outputable (ppr, text, ($+$), (<+>))
 import GHC.Utils.Panic (throwGhcExceptionIO, tryMost)
 import Internal.Cache.Metadata (loadCachedDepUnits, loadCachedHomeUnit, readParseGHCArgs)
 import qualified Internal.Compat.FixedNodes as FixedNodes
@@ -136,6 +136,14 @@ data ModuleLoadState =
   RequestHi (MVar ())
   |
   RequestBCO (MVar ()) HomeModInfo
+
+-- | A description of a 'ModuleLoadState' for debug logs.
+describeLoadState :: ModuleLoadState -> String
+describeLoadState = \case
+  Loaded -> "already loaded with bytecode"
+  Waiting _ -> "loaded without bytecode or being loaded concurrently"
+  RequestHi _ -> "loading from cache"
+  RequestBCO _ _ -> "loading bytecode from cache"
 
 prepareHmiLoader ::
   HomePackageTable ->
@@ -365,6 +373,7 @@ loadCachedDeps log interp (state0, hsc_env0) (CachedDeps deps) =
 
     prepareDep hsc_env CachedDep {name = JsonFs name, package = JsonFs uid} = do
       mod_load_state <- prepareHmiLoader (hsc_HPT hsc_env) name
+      liftIO $ log.debugD ("Cached dep" <+> ppr uid <+> ppr name <+> text (describeLoadState mod_load_state))
       iface <- maybe (missingHiDir uid name) pure (canonicalInterfacePath (hsc_dflags hsc_env) name)
       pure (name, iface, mod_load_state)
 
