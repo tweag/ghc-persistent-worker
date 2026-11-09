@@ -3,23 +3,30 @@
 module GhcWorker.Run where
 
 import BuckWorkerProto (Worker)
+import Common.Grpc.Executor.Server (serveGrpcExecutor)
 import Control.Applicative (many, optional, (<|>))
 import Control.Concurrent (MVar, newChan, newMVar)
+import Data.Aeson (eitherDecodeFileStrict')
 import Data.Bifunctor (first)
 import Data.Text (pack, unpack)
 import GhcWorker.GhcHandler (ghcHandler)
 import GhcWorker.Grpc (ghcMethods)
 import GhcWorker.Instrumentation (WorkerStatus (..), toGrpcHandler)
 import GhcWorker.Orchestration (runCentralGhcSpawned)
+import Internal.Executor.Run (runExecutor)
 import Internal.State (newState, withExecutorsState)
 import Network.GRPC.Server.Protobuf (ProtobufMethodsOf)
 import Network.GRPC.Server.StreamType (Methods)
 import Options.Applicative (
   Parser,
   ParserInfo,
+  command,
+  defaultPrefs,
   eitherReader,
   execParser,
+  execParserPure,
   fullDesc,
+  handleParseResult,
   header,
   help,
   helper,
@@ -29,16 +36,18 @@ import Options.Applicative (
   option,
   progDesc,
   strOption,
+  subparser,
   value,
   (<**>),
   )
-import System.OsPath.Extra (toOsPath)
+import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
+import System.OsPath.Extra (OsPath, fromOsPath, toOsPath)
+import Types.Executors.State (ExecutorsState)
 import Types.FeatureFlags (Feature (..), parseFeatureFlag)
 import Types.Log (TraceId (..))
 import Types.Orchestration (ServerSocketPath (..), serverSocketFromPath)
 import Types.Settings (Settings (..), defaultExecutorRts, defaultSettings, featureOn, parseByteSize, setFeature)
 import Types.State (WorkerState (..))
-import Types.Executors.State (ExecutorsState)
 
 -- | Global options for the worker, passed when the process is started, in contrast to request options stored in
 -- 'BuckArgs'.
@@ -95,9 +104,47 @@ cliOptionsParser = do
   executorRts <- executorRtsParser
   pure CliOptions {serve, settings = settings {lazyByteCodeCacheLimit = maxBytecode, executorRts}}
 
-cliOptionsParserInfo :: ParserInfo CliOptions
-cliOptionsParserInfo =
-  info (cliOptionsParser <**> helper)
+-- | Options of the @executor@ command.
+data ExecutorOptions =
+  ExecutorOptions {
+    -- | The socket path on which the executor should listen.
+    socket :: OsPath,
+    -- | The prefix for the executor's log files.
+    name :: String,
+    -- | The JSON file with the 'Settings' of the worker that spawned the executor.
+    settings :: OsPath
+  }
+  deriving stock (Eq, Show)
+
+executorParser :: Parser ExecutorOptions
+executorParser = do
+  socket <- toOsPath <$> strOption (long "socket" <> metavar "PATH" <> help "Socket path")
+  name <- strOption (long "name" <> metavar "NAME" <> help "Prefix for log files")
+  settings <- toOsPath <$> strOption (long "settings" <> metavar "FILE" <> help "JSON file with the worker's settings")
+  pure ExecutorOptions {socket, name, settings}
+
+executorInfo :: ParserInfo ExecutorOptions
+executorInfo =
+  info (executorParser <**> helper) (progDesc "GHC bytecode executor")
+
+-- | The worker's CLI commands.
+data CliCommand =
+  -- | Run the worker.
+  RunWorker CliOptions
+  |
+  -- | Run an executor for bytecode evaluation.
+  RunExecutor ExecutorOptions
+  deriving stock (Eq, Show)
+
+execModeParser :: Parser CliCommand
+execModeParser =
+  subparser (command "executor" (RunExecutor <$> executorInfo))
+  <|>
+  (RunWorker <$> cliOptionsParser)
+
+execModeParserInfo :: ParserInfo CliCommand
+execModeParserInfo =
+  info (execModeParser <**> helper)
     (fullDesc <> progDesc "GHC persistent worker" <> header "ghc-worker")
 
 -- | Construct the @worker@ service for the persistent worker.
@@ -116,8 +163,8 @@ createMethods settings state executors status traceId = do
   pure (ghcMethods state instrChan (toGrpcHandler (ghcHandler state executors traceId) status state instrChan))
 
 -- | Main function for running the default persistent worker using the provided server socket path and CLI options.
-runWorker :: CliOptions -> IO ()
-runWorker CliOptions {serve, settings} = do
+runCommandWorker :: CliOptions -> IO ()
+runCommandWorker CliOptions {serve, settings} = do
   withExecutorsState \ executors -> do
     state <- newState settings
     status <- newMVar WorkerStatus {active = 0, nextRequestId = 0}
@@ -126,5 +173,24 @@ runWorker CliOptions {serve, settings} = do
   where
     traceId = if null serve.traceId then Nothing else Just (TraceId serve.traceId)
 
-parseCliArgs :: IO CliOptions
-parseCliArgs = execParser cliOptionsParserInfo
+-- | Run an executor for bytecode evaluation.
+runCommandExecutor :: ExecutorOptions -> IO ()
+runCommandExecutor ExecutorOptions {socket, name, settings = settingsFile} = do
+  settings <- either (ioError . userError) pure =<< eitherDecodeFileStrict' (fromOsPath settingsFile)
+  runExecutor settings name (serveGrpcExecutor socket)
+
+parseCliArgs :: IO CliCommand
+parseCliArgs = execParser execModeParserInfo
+
+runCommand :: CliCommand -> IO ()
+runCommand = \case
+  RunExecutor options ->
+    runCommandExecutor options
+  RunWorker options ->
+    runCommandWorker options
+
+workerCliMain :: IO ()
+workerCliMain = do
+  hSetBuffering stdout LineBuffering
+  hSetBuffering stderr LineBuffering
+  runCommand =<< parseCliArgs
