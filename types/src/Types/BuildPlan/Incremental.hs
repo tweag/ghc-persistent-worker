@@ -34,14 +34,17 @@ import Types.BuildPlan (BuildPlanJson)
 newtype BuildPlanPath =
   BuildPlanPath { path :: OsPath }
   deriving stock (Eq, Show, Ord)
+  deriving newtype (FromJSON, ToJSON)
 
 newtype BuckHashesPath =
   BuckHashesPath { path :: OsPath }
   deriving stock (Eq, Show, Ord)
+  deriving newtype (FromJSON, ToJSON)
 
 newtype IncrementalStatePath =
   IncrementalStatePath { path :: OsPath }
   deriving stock (Eq, Show, Ord)
+  deriving newtype (FromJSON, ToJSON)
 
 -- | A hash representing the _current_ content of a source file.
 newtype SourceHash =

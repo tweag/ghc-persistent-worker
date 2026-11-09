@@ -2,6 +2,7 @@
 
 module Types.Settings where
 
+import Data.Aeson (FromJSON, ToJSON)
 import Data.Binary (Binary)
 import Data.Char (isDigit)
 import Data.Either.Extra (maybeToEither)
@@ -24,7 +25,7 @@ data Settings =
     lazyByteCodeCacheLimit :: Maybe Int
   }
   deriving stock (Eq, Show, Generic)
-  deriving anyclass (Binary)
+  deriving anyclass (Binary, FromJSON, ToJSON)
 
 settingsWithFeatures :: Set Feature -> Settings
 settingsWithFeatures features =
