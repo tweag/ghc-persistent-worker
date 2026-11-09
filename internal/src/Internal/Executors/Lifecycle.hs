@@ -12,7 +12,7 @@ import Internal.Executors.Env (ExecutorsEnv (..), executorLens, lookupExecutor)
 import Internal.Executors.Process (isRunning, spawnExecutorWith, stopExecutor, watchExecutor)
 import Internal.State (readSettings)
 import System.Environment (getExecutablePath)
-import System.OsPath (OsPath, osp, (</>))
+import System.OsPath (OsPath, addExtension, osp, (</>))
 import System.OsPath.Extra (toOsPath)
 import System.Timeout (timeout)
 import Types.Api (ExecutorId (..), RequestId, memoryUsageZero)
@@ -23,11 +23,16 @@ import Types.Executors.State (ExecutorState (..), ExecutorsState (..))
 import Types.Settings (Settings (..))
 import Types.Text (showText)
 
--- | The file name of the socket of the executor with the given id, without directory.
+-- | The base name of the files of the executor with the given id, like its socket and log files.
 -- The id is sanitized, since it is chosen by the client.
+executorFileName :: ExecutorId -> OsPath
+executorFileName executorId =
+  [osp|executor-|] <> toOsPath (unpack executorId.text)
+
+-- | The file name of the socket of the executor with the given id, without directory.
 executorSocketName :: ExecutorId -> OsPath
 executorSocketName executorId =
-  [osp|executor-|] <> toOsPath (unpack executorId.text) <> [osp|.sock|]
+  addExtension (executorFileName executorId) [osp|sock|]
 
 -- | Launch a new executor with the given settings, without waiting for it to become ready.
 -- The executor is watched with the given callback in the returned task, see 'spawnExecutorWith'.
