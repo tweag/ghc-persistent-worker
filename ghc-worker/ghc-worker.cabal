@@ -89,12 +89,14 @@ library
     deepseq,
     directory,
     file-io,
+    filepath,
     ghc,
     grapesy >=1.0.1,
     optparse-applicative,
     os-string,
     process,
-    text
+    text,
+    unix
   if (flag(ghc-debug))
     build-depends:
        ghc-debug-stub
@@ -133,6 +135,7 @@ test-suite ghc-worker-test
     ByteCodeCacheTest,
     CacheUnitsTest,
     DepFilesTest,
+    ExecutorTest,
     ExtUnitResumeTest,
     LevelResumeTest,
     FlagParserTest,
@@ -151,6 +154,8 @@ test-suite ghc-worker-test
   ghc-options: -threaded -rtsopts "-with-rtsopts=-N -T"
   build-depends:
     aeson,
+    async,
+    buck-worker-grpc,
     buck-worker-internal,
     buck-worker-types,
     bytestring,
@@ -171,4 +176,5 @@ test-suite ghc-worker-test
     tasty-hedgehog,
     tasty-hunit,
     text,
-    transformers
+    transformers,
+    typed-process

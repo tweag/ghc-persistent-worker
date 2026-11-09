@@ -31,6 +31,7 @@
           "deepseq"
           "directory"
           "file-io"
+          "filepath"
           "ghc"
           "ghc-debug-stub"
           "grapesy"
@@ -40,6 +41,7 @@
           "process"
           "text"
           "time"
+          "unix"
         ];
       };
 
@@ -52,6 +54,8 @@
         enable = true;
         dependencies = [
           "aeson"
+          "async"
+          "buck-worker-grpc"
           "buck-worker-internal"
           "buck-worker-types"
           "bytestring"
@@ -73,6 +77,7 @@
           "tasty-hunit"
           "text"
           "transformers"
+          "typed-process"
         ];
         source-dirs = "test";
         component = {

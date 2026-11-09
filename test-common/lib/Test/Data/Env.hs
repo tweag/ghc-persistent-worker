@@ -83,6 +83,8 @@ data SessionEnv =
     -- | Per-package DB paths for external dependency packages, matching the Buck model where each
     -- external dep has its own package DB and the transitive closure is passed as separate @-package-db@ flags.
     extDepDbs :: [OsPath],
+    -- | Names of packages from the global package DB that are exposed to all units in addition to @base@.
+    globalPackages :: [String],
     -- | All external dependency indexes used by any module in the project.
     extDeps :: Set Int
   }

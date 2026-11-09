@@ -141,7 +141,7 @@ metadataArgs env useIncremental GenUnit {key, modules, depUnits} =
   env.shared.baseArgs {
     buildPlan = Just buildPlanPath,
     sourceHashes = if useIncremental then Just perUnitMetaPath else Nothing,
-    ghcOptions = sanitizeGhcArgs (staticMetaArgs ++ extDepDbArgs ++ thArgs ++ extDepPkgArgs ++ metaArgs ++ unitDepArgs)
+    ghcOptions = sanitizeGhcArgs (staticMetaArgs ++ extDepDbArgs ++ thArgs ++ extDepPkgArgs ++ globalPkgArgs ++ metaArgs ++ unitDepArgs)
   }
   where
     metaArgs = [
@@ -161,6 +161,8 @@ metadataArgs env useIncremental GenUnit {key, modules, depUnits} =
     extDepDbArgs = concatMap (\ db -> ["-package-db", fromOsPath db]) env.extDepDbs
 
     extDepPkgArgs = concatMap (\ i -> ["-package", extDepName i]) (Set.toList allExtDeps)
+
+    globalPkgArgs = concatMap (\ p -> ["-package", p]) env.globalPackages
 
     unitDepArgs = concatMap (\ d -> ["-package-id", unitName d]) depUnits
 

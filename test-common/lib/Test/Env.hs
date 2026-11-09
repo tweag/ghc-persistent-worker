@@ -21,7 +21,7 @@ newSessionEnv shared@TestEnv {rootDir, baseArgs} = do
   sourceDir <- toOsPath <$> createTempDirectory (fromOsPath rootDir) "src"
   tempDir <- toOsPath <$> createTempDirectory (fromOsPath rootDir) "tmp"
   (env, _) <- mkEnv baseArgs.settings
-  pure SessionEnv {shared, sourceDir, tempDir, env, extDepDbs = [], extDeps = mempty}
+  pure SessionEnv {shared, sourceDir, tempDir, env, extDepDbs = [], globalPackages = [], extDeps = mempty}
 
 -- | Reuses the previous session's @srcDir@ and @tmpDir@ (preserving written sources and artifacts) but creates a fresh
 -- 'Env' with an empty 'WorkerState', simulating a worker restart.
