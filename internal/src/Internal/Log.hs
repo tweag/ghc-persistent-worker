@@ -15,7 +15,13 @@ import GHC (Ghc, Severity (..), SrcSpan)
 import GHC.Driver.DynFlags (getDynFlags)
 import GHC.Driver.Errors.Types (GhcMessage (GhcDriverMessage))
 import GHC.Driver.Monad qualified as GHC (logDiagnostics)
-import GHC.Types.Error (DiagnosticReason (..), MessageClass (..), getCaretDiagnostic, mkLocMessageWarningGroups, DiagnosticCode)
+import GHC.Types.Error (
+  DiagnosticCode,
+  DiagnosticReason (..),
+  MessageClass (..),
+  getCaretDiagnostic,
+  mkLocMessageWarningGroups,
+  )
 import GHC.Utils.Logger (LogAction, LogFlags (..))
 import GHC.Utils.Outputable (
   Outputable,
@@ -135,26 +141,28 @@ logDir =
 --
 -- If the session fails before the target could be determined, this is 'Nothing', so we choose @unknown@ for the file
 -- name.
-writeLogFile :: Maybe TraceId -> Maybe TargetSpec -> [(String, LogLevel)] -> IO ()
-writeLogFile traceId target logLines =
+writeLogFile :: Maybe String -> Maybe TraceId -> Maybe TargetSpec -> [(String, LogLevel)] -> IO ()
+writeLogFile prefix traceId target logLines =
   either warn pure =<< tryIOError do
+    let path = targetIdDir </> addExtension (truncateName (prefixed prefix)) "log"
     createDirectoryIfMissing True (takeDirectory path)
     exists <- doesPathExist path
     unless exists do
       writeFile path ""
     appendFile path (unlines (fst <$> logLines))
   where
-    path = targetIdDir </> addExtension logName' "log"
-
     targetIdDir | Just (TraceId wtId) <- traceId = logDir </> wtId
                 | otherwise = logDir
 
     warn err = dbg ("Failed to write log file for " ++ logName ++ ": " ++ show err)
 
     logName = maybe "global" renderTargetSpec target
-    logName'
-      | length logName > 250 = take 220 logName ++ "_" ++ printf "%.16x" (hash logName)
-      | otherwise = logName
+
+    prefixed = maybe logName \ p -> p ++ "-" ++ logName
+
+    truncateName name
+      | length name > 250 = take 220 name ++ "_" ++ printf "%.16x" (hash name)
+      | otherwise = name
 
 logFlushWith :: (Log -> [(String, LogLevel)] -> IO a) -> MVar Log -> IO a
 logFlushWith use logVar =
@@ -166,8 +174,8 @@ logFlushWith use logVar =
 -- | Write the current session's log to a file, clear the fields in the 'MVar' and return the log lines.
 logFlush :: MVar Log -> IO [String]
 logFlush =
-  logFlushWith \ Log {traceId, target} logLines -> do
-    writeLogFile traceId target logLines
+  logFlushWith \ Log {prefix, traceId, target} logLines -> do
+    writeLogFile prefix traceId target logLines
     pure [msg | (msg, level) <- logLines, level >= LogInfo]
 
 -- | Return the log lines that 'logFlush' would return, leaving the log and the log file untouched.

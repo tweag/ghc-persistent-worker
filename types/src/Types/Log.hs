@@ -29,7 +29,9 @@ data Log =
     diagnostics :: [String],
     other :: [(String, LogLevel)],
     traceId :: Maybe TraceId,
-    target :: Maybe TargetSpec
+    target :: Maybe TargetSpec,
+    -- | A prefix for the name of the log file, used by executors to keep their logs apart from the worker's.
+    prefix :: Maybe String
   }
   deriving stock (Eq, Show)
 
@@ -37,8 +39,17 @@ newLog ::
   MonadIO m =>
   Maybe TraceId ->
   m (MVar Log)
-newLog traceId =
-  liftIO $ newMVar Log {diagnostics = [], other = [], traceId, target = Nothing}
+newLog =
+  newPrefixedLog Nothing
+
+-- | Create a log whose file name is prefixed.
+newPrefixedLog ::
+  MonadIO m =>
+  Maybe String ->
+  Maybe TraceId ->
+  m (MVar Log)
+newPrefixedLog prefix traceId =
+  liftIO $ newMVar Log {diagnostics = [], other = [], traceId, target = Nothing, prefix}
 
 -- | Log abstraction that allows using a different implementation in tests that also serves to provide a more convenient
 -- interface with record syntax.

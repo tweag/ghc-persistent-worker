@@ -106,6 +106,8 @@ data ExecutorOptions =
   ExecutorOptions {
     -- | The socket path on which the executor should listen.
     socket :: OsPath,
+    -- | The prefix for the executor's log files.
+    name :: String,
     -- | The JSON file with the 'Settings' of the worker that spawned the executor.
     settings :: OsPath
   }
@@ -114,8 +116,9 @@ data ExecutorOptions =
 executorParser :: Parser ExecutorOptions
 executorParser = do
   socket <- toOsPath <$> strOption (long "socket" <> metavar "PATH" <> help "Socket path")
+  name <- strOption (long "name" <> metavar "NAME" <> help "Prefix for log files")
   settings <- toOsPath <$> strOption (long "settings" <> metavar "FILE" <> help "JSON file with the worker's settings")
-  pure ExecutorOptions {socket, settings}
+  pure ExecutorOptions {socket, name, settings}
 
 executorInfo :: ParserInfo ExecutorOptions
 executorInfo =
