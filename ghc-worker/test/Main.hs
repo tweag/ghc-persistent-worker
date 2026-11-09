@@ -8,13 +8,16 @@ import BuildThTest (test_buildTh)
 import ExtraLibsTest (test_extraLibs)
 #if defined(LINKABLES)
 import ByteCodeCacheTest (test_evictBySize, test_touchNoEviction)
+import ExecutorTest (test_executorStateReuse)
 #endif
 import CacheUnitsTest (test_cacheUnits)
 import DepFilesTest (test_depFiles)
+import ExecutorTest (test_executorSubprocess)
 import ExtUnitResumeTest (test_extUnitResume)
 import LevelResumeTest (test_levelResume)
 import FlagParserTest (test_parseBuckArgs)
 import ImportsTest (test_imports)
+import GhcWorker.Run (runExecutorArgs)
 import Incremental.BuildTest (test_incrementalBuild)
 import Incremental.FlowTest (test_incrementalFlow)
 import InterfacePathTest (test_interfacePath)
@@ -22,6 +25,7 @@ import ModuleGraphIncrTest (test_moduleGraphIncr)
 import ProjectBuildTest (test_projectBuild)
 import Resource.BasicTest (test_resources)
 import ScheduleTest (test_sortScheduleOrder)
+import System.Environment (getArgs)
 import System.IO (hSetEncoding, stderr, stdout, utf8)
 import Test.Data.Env (testConfigOptions)
 import Test.Tasty (
@@ -48,12 +52,13 @@ fullTest = False
 
 #endif
 
--- | The bytecode cache is only populated when GHC provides the @hsc_linkables@ hook.
+-- | The bytecode cache is only populated, and bytecode only loaded lazily, when GHC provides the @hsc_linkables@
+-- hook.
 byteCodeCacheTests :: [TestTree]
 
 #if defined(LINKABLES)
 
-byteCodeCacheTests = [test_touchNoEviction, test_evictBySize]
+byteCodeCacheTests = [test_touchNoEviction, test_evictBySize, test_executorStateReuse]
 
 #else
 
@@ -76,6 +81,7 @@ testsGeneral =
     test_extUnitResume,
     test_levelResume,
     test_extraLibs,
+    test_executorSubprocess,
     testGroup "incremental metadata" [
       test_incrementalBuild,
       test_incrementalFlow
@@ -103,4 +109,7 @@ main :: IO ()
 main = do
   hSetEncoding stdout utf8
   hSetEncoding stderr utf8
-  defaultMainWithIngredients (includingOptions testConfigOptions : defaultIngredients) tests
+  getArgs >>= \case
+    -- The executor tests relaunch this binary as an executor, see 'Internal.Executors.Process.spawnExecutorWith'.
+    "executor" : args -> runExecutorArgs args
+    _ -> defaultMainWithIngredients (includingOptions testConfigOptions : defaultIngredients) tests
