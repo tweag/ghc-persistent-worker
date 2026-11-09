@@ -33,13 +33,16 @@ rtsArgs = \case
 --
 -- Once the socket appears, the process resources are written to the returned 'MVar' and the consumer action is executed.
 -- 'withProcessTerm' guarantees that the process is killed when the thread is cancelled or the action returns.
+--
+-- The name is used by the executor to identify its log files.
 spawnExecutorWith ::
   FilePath ->
   Settings ->
   OsPath ->
+  OsPath ->
   (ExecutorProcess -> IO ()) ->
   IO (Async (), MVar (Either ExecutorProcessError ExecutorProcess))
-spawnExecutorWith exe settings socket use = do
+spawnExecutorWith exe settings name socket use = do
   removePathForcibly socket
   encodeFile (fromOsPath settingsFile) settings
   ready <- newEmptyMVar
@@ -72,7 +75,7 @@ spawnExecutorWith exe settings socket use = do
     settingsFile = socket <> [osp|.settings.json|]
 
     args =
-      ["executor", "--socket", fromOsPath socket, "--settings", fromOsPath settingsFile]
+      ["executor", "--socket", fromOsPath socket, "--name", fromOsPath name, "--settings", fromOsPath settingsFile]
       ++
       rtsArgs settings.executorRts
 

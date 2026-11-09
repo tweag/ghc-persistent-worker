@@ -44,7 +44,7 @@ spawnExecutor ::
   IO (Async (), MVar (Either ExecutorProcessError ExecutorProcess))
 spawnExecutor ExecutorsState {tempDir} settings run executorId = do
   self <- getExecutablePath
-  spawnExecutorWith self settings socket run
+  spawnExecutorWith self settings (executorFileName executorId) socket run
   where
     socket = tempDir </> executorSocketName executorId
 
