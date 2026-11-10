@@ -54,6 +54,7 @@ defaultSettings =
 #endif
 #if defined(GBC)
     , FeatureGbc
+    , FeatureExecutorPlans
 #endif
   ]
 

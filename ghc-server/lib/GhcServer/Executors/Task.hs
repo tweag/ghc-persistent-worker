@@ -2,7 +2,7 @@
 
 -- | Execute tasks dispatched to persistent executors.
 --
--- With the GBC backport, the parent sends a bytecode plan ('GhcWorker.Executors.Plan') to an interface-free
+-- With the GBC backport, the parent sends a bytecode plan ('Internal.Executors.Plan') to an interface-free
 -- executor session, so that the child only links the modules it doesn't have yet.
 -- Modules whose @main@ can't be run from a plan (a result type that needs a 'Show' dictionary, or no bytecode
 -- available for the closure) and builds without GBC use the executor's module mode instead, which restores the unit
@@ -10,13 +10,12 @@
 module GhcServer.Executors.Task where
 
 import qualified GHC
-import GhcServer.Executors.Manage (callExecutor, ensureExecutor)
+import GhcServer.Executors.Manage (callExecutor, executorEnv)
 import GhcServer.Build.Process (executeModuleTaskWith)
 import GhcServer.Data.BuildEnv (BuildEnv (..))
 import GhcServer.Data.Unit (Unit)
 import Test.Data.Scheduler (TaskResult)
-import Types.Api (ExecutorId, ProcessStats, RequestId)
-import Types.State.Executor (ExecutorHandle (..), withCall)
+import Types.Api (ExecutorId, MemoryUsage, RequestId)
 
 #if defined(GBC)
 
@@ -35,12 +34,11 @@ import GHC.Unit.Home.Graph (lookupHug)
 import GHC.Unit.Home.ModInfo (HomeModInfo (..))
 import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface (mi_exports)
-import GhcServer.Executors.Manage (executorTransport, respawnExecutor)
-import GhcWorker.Executors.Plan (executePlanned, needsRespawn)
+import Internal.Executors.Plan (executePlanned)
 import GhcServer.Build.Process (outputTaskResult)
 import Internal.Executor.PayloadArena (payloadSegmentPath)
-import Types.Executor.Protocol (CallError (..), CallResult, displayCallError)
-import Types.ExecutorPlan (EntryKind (..), ExecutorPlan, PayloadTransport (..), describePlan)
+import Types.Executor.Protocol (ExecutorsError (..), displayExecutorsError)
+import Types.ExecutorPlan (EntryKind (..), PayloadTransport (..), describePlan)
 import GhcServer.Data.Unit (Unit (..), unitId)
 import GhcServer.Log (instrumentLogger)
 import Internal.Evaluation.Result (ResultSort (..), classifyResult)
@@ -49,7 +47,7 @@ import System.OsPath.Extra (fromOsPath, (</>), osp)
 import Test.Data.Scheduler (TaskResult (..))
 import Types.Api (UnitName (..))
 import Types.Log (Logger (..))
-import Types.FeatureFlags (Feature (FeatureSharedPayloads))
+import Types.FeatureFlags (Feature (FeatureExecutorPlans, FeatureSharedPayloads))
 import Types.State (WorkerState (..))
 import Types.Executors.State (HomeModuleId)
 import Types.State.Make (MakeState (..))
@@ -68,6 +66,19 @@ executeModuleTaskExecutor ::
 #if defined(GBC)
 
 executeModuleTaskExecutor env executorId requestId unit modName =
+  dynamicFeatureOn FeatureExecutorPlans env.stateVar >>= \case
+    True -> executePlanOrModule env executorId requestId unit modName
+    False -> executeModuleMode env executorId requestId unit modName
+
+-- | Run the module from a plan if possible, and in module mode otherwise.
+executePlanOrModule ::
+  BuildEnv ->
+  ExecutorId ->
+  RequestId ->
+  Unit ->
+  GHC.ModuleName ->
+  IO (Maybe (TaskResult String), Maybe MemoryUsage)
+executePlanOrModule env executorId requestId unit modName =
   mainEntry env root >>= \case
     NoEntry -> pure (Nothing, Nothing)
     ModuleEntry reason -> do
@@ -79,7 +90,7 @@ executeModuleTaskExecutor env executorId requestId unit modName =
         Right (Left (PlanUnavailable err)) -> do
           logger.debug ("Executing " ++ GHC.moduleNameString modName ++ " in module mode: " ++ Text.unpack err)
           executeModuleMode env executorId requestId unit modName
-        Right (Left err) -> pure (Just (TaskFailed (displayCallError err)), Nothing)
+        Right (Left err) -> pure (Just (TaskFailed (Text.unpack (displayExecutorsError err))), Nothing)
         Right (Right (plan, result)) -> do
           logger.debug ("Executed " ++ GHC.moduleNameString modName ++ " with " ++ describePlan plan)
           outputTaskResult logger (Right result)
@@ -89,7 +100,7 @@ executeModuleTaskExecutor env executorId requestId unit modName =
     runPlanned kind = do
       options <- executorGhcOptions env unit
       transport <- payloadTransport env
-      withRespawn env executorId (executePlanned executorTransport transport env.stateVar executorId requestId options [] root "main" kind)
+      executePlanned (executorEnv env) transport executorId requestId options [] root "main" kind
 
     logger = instrumentLogger env.instrChan logCategory env.log
 
@@ -131,11 +142,11 @@ mainEntry env (uid, name) = do
 
 entryForType :: Type -> Entry
 entryForType ty =
-  case classifyMainResultType ty of
-    Nothing -> PlanEntry EntryIO
-    Just ResultString -> PlanEntry EntryString
-    Just ResultShowable -> ModuleEntry "main's result is shown with its Show instance"
-    Just ResultCounts -> ModuleEntry "main's result is shown with its Show instance"
+  case classifyResult ty of
+    ResultIgnore -> PlanEntry EntryIO
+    ResultString -> PlanEntry EntryString
+    ResultShowable -> ModuleEntry "main's result is shown with its Show instance"
+    ResultCounts -> ModuleEntry "main's result is shown with its Show instance"
 
 -- | The options of the executor's session: the package databases the unit is compiled against, including the
 -- external dependency store if the unit uses it.
@@ -156,20 +167,6 @@ packageDbArgs = \case
   _ : rest -> packageDbArgs rest
   [] -> []
 
--- | Ensure the executor runs, execute the action, and if the executor couldn't be reached or its session has
--- incompatible options, respawn it and execute once more.
-withRespawn ::
-  BuildEnv ->
-  ExecutorId ->
-  IO (Either CallError (ExecutorPlan, CallResult)) ->
-  IO (Either CallError (ExecutorPlan, CallResult))
-withRespawn env executorId execute = do
-  seen <- ensureExecutor env executorId
-  execute >>= \case
-    result
-      | needsRespawn result -> respawnExecutor env executorId seen.incarnation *> execute
-      | otherwise -> pure result
-
 #else
 
 executeModuleTaskExecutor = executeModuleMode
@@ -184,11 +181,6 @@ executeModuleMode ::
   RequestId ->
   Unit ->
   GHC.ModuleName ->
-  IO (Maybe (TaskResult String), Maybe ProcessStats)
+  IO (Maybe (TaskResult String), Maybe MemoryUsage)
 executeModuleMode env executorId requestId =
-  executeModuleTaskWith call env
-  where
-    -- Holding the call lock keeps a concurrent respawn from stopping the process during the call.
-    call _ config = do
-      handle <- ensureExecutor env executorId
-      withCall handle (callExecutor handle requestId config)
+  executeModuleTaskWith (const (callExecutor env executorId requestId)) env
