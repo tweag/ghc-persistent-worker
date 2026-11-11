@@ -62,6 +62,7 @@ library
   exposed-modules:
     GhcWorker.CompileResult
     GhcWorker.Debug
+    GhcWorker.Evaluation
     GhcWorker.GhcHandler
     GhcWorker.Grpc
     GhcWorker.Instrumentation
