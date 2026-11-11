@@ -1,29 +1,20 @@
-{-# LANGUAGE CPP #-}
-
 module GhcWorker.GhcHandler where
 
 import Common.Grpc (GrpcHandler (..))
 import Control.Concurrent (MVar, readMVar)
 import Control.Exception (throwIO, try)
-#ifdef __DEBUG__
 import Control.Monad (when)
-#endif
 import Data.Coerce (coerce)
 import Data.Functor ((<&>))
 import Data.Int (Int32)
-#ifdef GHC_DEBUG
-import GHC.Debug.Stub (withGhcDebugUnix)
-#endif
 import GHC (DynFlags (..), Ghc, ModIface, getSession)
 import GHC.Driver.DynFlags (GhcMode (..))
 import GHC.Driver.Monad (reflectGhc, reifyGhc)
 import GhcWorker.CompileResult (CompileResult (..), usedDepFiles, writeResult)
+import GhcWorker.Debug (dumpState, withGhcDebug)
 import GhcWorker.Instrumentation (InstrumentedHandler (..))
 import Internal.AbiHash (AbiHash (..), showAbiHash)
 import Internal.Compile.Make (compileModuleWithDepsInHpt)
-#ifdef GHC_DEBUG
-import Internal.Debug (debugSocketPath)
-#endif
 import Internal.DynFlags (modifyGlobalFlags)
 import Internal.Log (loggerWithEvents)
 import Internal.Metadata (computeMetadata)
@@ -39,12 +30,6 @@ import Types.Log (Logger (..), TraceId, newLog)
 import Types.State (WorkerState (..))
 import Types.State.Make (MakeState (..))
 import Types.Target (TargetSpec (..))
-
-#if __DEBUG__
-
-import Internal.State (dumpState)
-
-#endif
 
 -- | Compile a single module.
 -- Depending on @mode@ this will either use the old EPS-based oneshot-style compilation logic or the HPT-based
@@ -107,30 +92,23 @@ dispatch events env args =
       compileModuleWithDepsInHpt env.log fixedNodeFlags events target
 
     withTarget f (target :: TargetSpec) =
-      reifyGhc $ \session -> do
+      reifyGhc \ session -> do
         env.log.setTarget target
-#ifdef GHC_DEBUG
-        let path = debugSocketPath target
-        (if env.args.settings.instrument then withGhcDebugUnix path else id) $
+        withGhcDebug env.args.settings target do
           reflectGhc (f target) session <&> fmap \ r -> (r, target)
-#else
-        reflectGhc (f target) session <&> fmap \ r -> (r, target)
-#endif
 
 processResult ::
   Logger ->
   MVar WorkerState ->
   Either IOError (Int32, Maybe TargetSpec) ->
   IO ([String], Int32)
-processResult logger _stateVar result = do
-#if __DEBUG__
+processResult logger stateVar result = do
   when (exitCode /= 0) do
-    dumpState logger _stateVar _exception
-#endif
+    dumpState logger stateVar exception
   output <- logger.flush
   pure (output, exitCode)
   where
-    ((exitCode, _target), _exception) = case result of
+    ((exitCode, _target), exception) = case result of
       Right out -> (out, Nothing)
       Left err -> ((1, Nothing), Just ("Exception: " ++ show err))
 
