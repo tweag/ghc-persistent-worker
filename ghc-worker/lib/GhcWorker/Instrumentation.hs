@@ -11,6 +11,8 @@ import Types.Api (Event (..), Events (..), RequestId, eventsForRequest, eventsNo
 import Types.State (WorkerState)
 
 -- | Rudimentary dummy state for instrumentation, counting concurrently compiling sessions.
+--
+-- TODO move to WorkerState
 data WorkerStatus =
   WorkerStatus {
     active :: Int,

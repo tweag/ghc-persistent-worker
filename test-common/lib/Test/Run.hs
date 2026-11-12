@@ -71,7 +71,8 @@ persistentSession :: (MonadIO m, MonadTest m) => MVar WorkerState -> [String] ->
 persistentSession state ghcOptions ma =
   evalMaybe =<< liftIO (simpleSessionWithDebugLog state (emptyArgs []) {ghcOptions} ma)
 
--- | Convenience session runner that creates a one-time use @WorkerState@ prints all log messages to stderr afterwards.
+-- | Convenience session runner that creates a one-time use @WorkerState@ and prints all log messages to stderr
+-- afterwards.
 transientSession :: (MonadIO m, MonadTest m) => [String] -> Ghc a -> m a
 transientSession ghcOptions ma = do
   state <- liftIO (newState defaultSettings)
