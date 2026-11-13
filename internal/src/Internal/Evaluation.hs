@@ -7,14 +7,16 @@ module Internal.Evaluation where
 import Control.Concurrent (withMVar)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT, throwE)
-import Data.Text (Text)
-import GHC (Ghc, getSession, getSessionDynFlags, setInteractiveDynFlags, setSession)
+import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT, throwE, withExceptT)
+import Data.Functor ((<&>))
+import Data.Text (Text, pack)
+import GHC (Ghc, getSession, getSessionDynFlags, moduleNameString, setInteractiveDynFlags, setSession)
 import GHC.Driver.DynFlags (wopt_unset)
 import GHC.Driver.Env (
   hscInterp,
   hscSetActiveUnitId,
   hscUpdateFlags,
+  hsc_home_unit,
   mkInteractiveHscEnv,
   runInteractiveHsc,
   )
@@ -27,7 +29,11 @@ import GHC.Runtime.Context (InteractiveImport (..))
 import GHC.Runtime.Eval (exprType, setContext)
 import GHC.Runtime.Interpreter (EvalExpr (..), evalStmt)
 import GHC.Tc.Module (TcRnExprMode (..))
-import GHC.Unit (moduleUnitId)
+import GHC.Types.PkgQual (PkgQual (..))
+import GHC.Unit (homeUnitId, moduleUnitId)
+import GHC.Unit.Finder (findImportedModule)
+import GHC.Unit.Finder.Types (FindResult (..))
+import GHC.Unit.Types (moduleName)
 import GHCi.RemoteTypes (ForeignHValue)
 import Internal.Cache.Hpt (loadHomeUnit)
 import Internal.Compat.GHC914 (hscSetModuleGraph, initEvalOptsNoStep, moduleImport)
@@ -43,7 +49,7 @@ import Internal.Evaluation.Result (
 import Internal.Log (logTimed)
 import Language.Haskell.Syntax.Expr (GhciLStmt)
 import Language.Haskell.Syntax.ImpExp (ImportDecl (..), ImportDeclQualifiedStyle (..))
-import Language.Haskell.Syntax.Module.Name (mkModuleName)
+import Language.Haskell.Syntax.Module.Name (ModuleName (..), mkModuleName)
 import System.OsPath (OsPath)
 import Types.Env (Env (..))
 import Types.State (WorkerState (..))
@@ -64,6 +70,33 @@ setupEvaluationSession env target homeUnit = do
   dflags <- getSessionDynFlags
   setInteractiveDynFlags dflags
   pure hsc_env3
+
+
+-- | The Finder's possible failure reasons.
+data ModuleLookupError =
+  ModuleNotFound
+  |
+  ModulePackageNotFound
+  |
+  ModuleAmbiguous
+
+renderModuleLookupError :: ModuleName -> ModuleLookupError -> Text
+renderModuleLookupError modName err =
+  reason err <> pack (moduleNameString modName)
+  where
+    reason = \case
+      ModuleNotFound -> "Module not found: "
+      ModulePackageNotFound -> "Package not found for module "
+      ModuleAmbiguous -> "Multiple candidate modules found for "
+
+-- | Verify that a module is present in the finder for the given package qualifier.
+validateTargetModule :: HscEnv -> ModuleName -> PkgQual -> ExceptT ModuleLookupError IO ()
+validateTargetModule hsc_env modname pkgqual =
+  ExceptT $ findImportedModule hsc_env modname pkgqual <&> \case
+    Found _ _ -> Right ()
+    NoPackage _ -> Left ModulePackageNotFound
+    FoundMultiple _ -> Left ModuleAmbiguous
+    NotFound {} -> Left ModuleNotFound
 
 -- | Evaluate a single parsed statement as bytecode.
 --
@@ -115,10 +148,19 @@ evaluateExpression mode target expression = do
   hsc_env <- lift getSession
   mapExceptT liftIO (evaluateBoundExpression resultSort mode hsc_env expression)
 
--- | Set up an evaluation session for the given target and run the given action in this GHC session.
+-- | Set up an evaluation session for the given target, ensure that its module exists, and run the given action in this
+-- GHC session.
 withTargetModule :: Env -> OsPath -> ModuleTarget -> (HscEnv -> ExceptT Text Ghc a) -> ExceptT Text Ghc a
-withTargetModule env homeUnit target use =
-  lift (setupEvaluationSession env target homeUnit) >>= use
+withTargetModule env homeUnit target use = do
+  hsc_env <- lift (setupEvaluationSession env target homeUnit)
+  withExceptT lookupFailed (mapExceptT liftIO (validateTargetModule hsc_env modname (pkgqual hsc_env)))
+  use hsc_env
+  where
+    lookupFailed = renderModuleLookupError modname
+
+    pkgqual hsc_env = ThisPkg (homeUnitId (hsc_home_unit hsc_env))
+
+    modname = moduleName target.module_
 
 -- | Evaluate an expression in the context of the target module.
 evaluate :: Env -> OsPath -> ModuleTarget -> TupleMode -> String -> Ghc (Either Text (Bool, Maybe String))
