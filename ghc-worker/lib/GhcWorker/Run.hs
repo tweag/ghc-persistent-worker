@@ -108,9 +108,10 @@ cliOptionsParser :: Parser CliOptions
 cliOptionsParser = do
   serve <- serverSocketFromPath . toOsPath <$> strOption (long "serve" <> metavar "SOCKET" <> help "Socket path for the GHC server")
   settings <- settingsParser
+  captureStdio <- captureStdioParser
   maxBytecode <- maxBytecodeParser
   executorRts <- executorRtsParser
-  pure CliOptions {serve, settings = settings {lazyByteCodeCacheLimit = maxBytecode, executorRts}}
+  pure CliOptions {serve, settings = (captureStdio settings) {lazyByteCodeCacheLimit = maxBytecode, executorRts}}
 
 -- | Options of the @executor@ command.
 data ExecutorOptions =
