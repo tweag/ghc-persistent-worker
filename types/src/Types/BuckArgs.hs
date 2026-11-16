@@ -40,6 +40,9 @@ data Mode =
   |
   ModeMetadata
   |
+  -- | Evaluate an expression in the context of a module as bytecode.
+  ModeEvaluate
+  |
   ModeUnknown String
   deriving stock (Eq, Show)
 
@@ -48,6 +51,7 @@ parseMode = \case
   "compile" -> ModeCompile
   "link" -> ModeLink
   "metadata" -> ModeMetadata
+  "evaluate" -> ModeEvaluate
   mode -> ModeUnknown mode
 
 data IsInterpreted =
@@ -92,7 +96,15 @@ data BuckArgs =
     isBinary :: Bool,
     interp :: IsInterpreted,
     unitBuckArgsPath :: Maybe String,
-    depUnitsPath :: Maybe String
+    depUnitsPath :: Maybe String,
+    -- | Expression to for evaluation mode.
+    expression :: Maybe String,
+    -- | Name used to tag log output for evaluation mode.
+    evalTargetName :: Maybe String,
+    -- | Interpret an @IO (Int, Int)@ result of 'expression' as @(total, failed)@, failing the evaluation if @failed /= 0@.
+    evalCountFailures :: Bool,
+    -- | Id of the executor process for evaluation mode.
+    executor :: Maybe String
   }
   deriving stock (Eq, Show)
 
@@ -131,7 +143,11 @@ emptyBuckArgs env =
     isBinary = False,
     interp = Compiled,
     unitBuckArgsPath = Nothing,
-    depUnitsPath = Nothing
+    depUnitsPath = Nothing,
+    expression = Nothing,
+    evalTargetName = Nothing,
+    evalCountFailures = False,
+    executor = Nothing
   }
 
 options :: Map String ([String] -> BuckArgs -> Either String ([String], BuckArgs))
@@ -169,6 +185,10 @@ options =
     withArg "--close-input" \z a -> z {closeInput = Just a},
     withArg "--close-output" \z a -> z {closeOutput = Just a},
     flag "--interp" \ z -> z {interp = Interpreted},
+    withArg "--expression" \ z a -> z {expression = Just a},
+    withArg "--eval-target-name" \ z a -> z {evalTargetName = Just a},
+    withArg "--executor" \ z a -> z {executor = Just a},
+    flag "--eval-count-failures" \ z -> z {evalCountFailures = True},
     ("-c", \ rest z -> Right (rest, z {mode = Just ModeCompile})),
     ("-M", \ rest z -> Right (rest, z {mode = Just ModeMetadata}))
   ]
@@ -293,7 +313,11 @@ toGhcArgs args settings = do
     settings = fromMaybe defaultSettings settings,
     unitArgsPath = args.ghcArgsFile,
     unitBuckArgsPath = args.unitBuckArgsPath,
-    depUnitsPath = args.depUnitsPath
+    depUnitsPath = args.depUnitsPath,
+    expression = args.expression,
+    evalTargetName = args.evalTargetName,
+    evalCountFailures = args.evalCountFailures,
+    executor = args.executor
   }
   where
     packageDbArg path = ["-package-db", path]
