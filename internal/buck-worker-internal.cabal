@@ -96,6 +96,7 @@ library
                       Internal.Evaluation
                       Internal.Evaluation.Result
                       Internal.Executor.Evaluation
+                      Internal.Executor.Status
                       Internal.Executors.Process
                       Internal.Executors.Env
                       Internal.Executors.Lifecycle
