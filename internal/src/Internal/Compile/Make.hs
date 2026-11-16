@@ -2,6 +2,7 @@
 
 module Internal.Compile.Make where
 
+import Control.Concurrent.MVar (readMVar)
 import qualified GHC
 import GHC (
   DynFlags (..),
@@ -41,7 +42,8 @@ import Internal.Error (eitherMessages, noteGhc)
 import Internal.Log (logTimedD)
 import System.OsPath.Extra (fromOsPath)
 import Types.Log (Logger (..))
-import Types.State.Make (FixedNodeFlags)
+import Types.State (WorkerState (..))
+import Types.State.Make (FixedNodeFlags, MakeState (..))
 import Types.Target (ModuleTarget (..), Target (..), TargetSpec (..))
 
 -- | Update the location of the result of @summariseFile@ to point to the locations specified on the command line, since
@@ -70,6 +72,11 @@ computeSummary logger hsc_env src = do
     logTimedD logger ("Computing fresh ModSummary for" <+> text src) do
       summResult <- summariseFile hsc_env (ue_unsafeHomeUnit (hsc_unit_env hsc_env)) mempty src Nothing Nothing
       setHiLocation hsc_env <$> eitherMessages GhcDriverMessage summResult
+
+-- | Read the per-module flags of fixed nodes from the persistent state, for the compile actions in this module.
+readFixedNodeFlags :: Env -> IO FixedNodeFlags
+readFixedNodeFlags env =
+  (.make.fixedNodeFlags) <$> readMVar env.state
 
 -- | Apply per-module GHC flags (e.g. from @per_module_plugins@) to a freshly computed summary, if there are any.
 applyFixedNodeFlags :: HscEnv -> NonEmpty String -> ModSummary -> IO ModSummary
