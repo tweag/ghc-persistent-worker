@@ -21,9 +21,12 @@ import Options.Applicative (
   Parser,
   ParserInfo,
   command,
+  defaultPrefs,
   eitherReader,
   execParser,
+  execParserPure,
   fullDesc,
+  handleParseResult,
   header,
   help,
   helper,
@@ -191,3 +194,9 @@ workerCliMain = do
   hSetBuffering stdout LineBuffering
   hSetBuffering stderr LineBuffering
   runCommand =<< parseCliArgs
+
+-- | Run the executor mode with the arguments following the @executor@ command, for executables with their own
+-- command line that relaunch themselves as executors.
+runExecutorArgs :: [String] -> IO ()
+runExecutorArgs args =
+  runCommandExecutor =<< handleParseResult (execParserPure defaultPrefs executorInfo args)
