@@ -173,11 +173,16 @@ runCommandWorker CliOptions {serve, settings} = do
   where
     traceId = if null serve.traceId then Nothing else Just (TraceId serve.traceId)
 
+-- | Read the settings that a worker wrote for an executor it spawned.
+readExecutorSettings :: OsPath -> IO Settings
+readExecutorSettings file =
+  either (ioError . userError) pure =<< eitherDecodeFileStrict' (fromOsPath file)
+
 -- | Run an executor for bytecode evaluation.
 runCommandExecutor :: ExecutorOptions -> IO ()
-runCommandExecutor ExecutorOptions {socket, settings = settingsFile} = do
-  settings <- either (ioError . userError) pure =<< eitherDecodeFileStrict' (fromOsPath settingsFile)
-  runExecutor settings (serveGrpcExecutor socket)
+runCommandExecutor ExecutorOptions {socket, name, settings = settingsFile} = do
+  settings <- readExecutorSettings settingsFile
+  runExecutor settings name (serveGrpcExecutor socket)
 
 parseCliArgs :: IO CliCommand
 parseCliArgs = execParser execModeParserInfo

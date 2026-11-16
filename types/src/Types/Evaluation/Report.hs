@@ -14,6 +14,9 @@ data EvalStatus =
   EvalAborted { message :: Text }
   |
   EvalFinished { success :: Bool }
+  |
+  -- | The evaluated module exports no entry point, so nothing was run.
+  EvalNoEntry
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
@@ -36,6 +39,7 @@ evalExitCode = \case
   EvalAborted _ -> 1
   EvalFinished False -> 1
   EvalFinished True -> 0
+  EvalNoEntry -> 0
 
 -- | The message of an aborted evaluation.
 evalAbortMessage :: EvalStatus -> Maybe Text

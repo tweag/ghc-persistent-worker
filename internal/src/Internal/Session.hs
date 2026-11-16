@@ -218,11 +218,11 @@ withGhcMakeSource env =
 withGhcMakeModule ::
   IsInterpreted ->
   ModuleTarget ->
-  Maybe (HscEnv -> IO ()) ->
+  Maybe (HscEnv -> IO HscEnv) ->
   Env ->
   (TargetSpec -> Ghc (Maybe a)) ->
   IO (Maybe a)
-withGhcMakeModule interp target sharedBytecodeHook =
+withGhcMakeModule interp target sessionHook =
   withGhc \ env srcs run -> do
     dflags0 <- getSessionDynFlags
     ensureNoArgs srcs
@@ -237,12 +237,12 @@ withGhcMakeModule interp target sharedBytecodeHook =
         setSessionModuleGraph,
         setActiveUnit,
         restoreCachedModules env,
-        installSharedBytecode
+        runSessionHook
       ]
 
-    installSharedBytecode (state, hsc_env) = do
-      traverse_ ($ hsc_env) sharedBytecodeHook
-      pure (state, hsc_env)
+    -- Allows the caller to adapt the session, e.g. to install a different 'Linkables' implementation.
+    runSessionHook (state, hsc_env) =
+      (state,) <$> maybe pure id sessionHook hsc_env
 
     restoreCachedHomeUnit env dflags0 =
       maybeArg env.args.homeUnit $

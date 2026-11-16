@@ -164,6 +164,7 @@ test-suite ghc-worker-test
     directory,
     exceptions,
     extra,
+    file-io,
     filepath,
     ghc,
     ghc-boot,

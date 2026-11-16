@@ -1,7 +1,7 @@
 -- | The wire protocol between a GHC server and an executor subprocess.
 module Types.Executor.Protocol where
 
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON, ToJSON, Value)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import Types.Api (ExecutorStatus, RequestId)
@@ -17,6 +17,10 @@ data ExecutorTask =
   |
   -- | Link the parent's bytecode plan in an interface-free session and run the entry (GBC only).
   EvaluatePlan PlanRequest
+  |
+  -- | Evaluate a module of a unit that the executor restores from the build cache, described by the JSON-encoded
+  -- config of the GHC server, which this package doesn't know.
+  EvaluateConfig Value
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 

@@ -6,12 +6,14 @@ import Data.Foldable (toList)
 import Data.List.NonEmpty (nonEmpty)
 import Data.Text (Text, pack)
 import Internal.Evaluation.Run (evaluateDirectly)
+import Internal.Executor.Load (PlanSessionVar, executePlan)
 import Internal.Log (newLogger)
 import Internal.Memory (maxMemoryUsage)
 import Types.Args (Args (..))
 import Types.Env (Env (..))
 import Types.Evaluation.Module (ModuleEvaluation (..))
 import Types.Evaluation.Report (EvalReport (..))
+import Types.ExecutorPlan (PlanRequest)
 import Types.Executor.Protocol (
   EvaluationResult (..),
   ExecutorError (..),
@@ -19,7 +21,7 @@ import Types.Executor.Protocol (
   emptyCaptured,
   executorErrorReport,
   )
-import Types.Log (Logger (..), newLog)
+import Types.Log (Logger (..), newPrefixedLog)
 import Types.State (WorkerState)
 import Types.Target (ModuleTarget, TargetSpec (..), renderTargetSpec)
 import Types.Text (showText)
@@ -65,9 +67,9 @@ evaluationTarget moduleTarget expression = \case
     function = toList <$> nonEmpty (takeWhile (\ c -> isAlphaNum c || c == '_') expression)
 
 -- | Evaluate a module task with a fresh logger, whose messages are returned in the result.
-evaluateModule :: MVar WorkerState -> ModuleEvaluation -> IO EvaluationResult
-evaluateModule state task = do
-  logger <- newLogger <$> newLog Nothing
+evaluateModule :: String -> MVar WorkerState -> ModuleEvaluation -> IO EvaluationResult
+evaluateModule name state task = do
+  logger <- newLogger <$> newPrefixedLog (Just name) Nothing
   evaluateModuleWith logger state task
 
 -- | Evaluate a module task with the given logger, whose messages are returned in the result.
@@ -77,8 +79,18 @@ evaluateModuleWith logger state task = do
   logger.setTarget (evaluationTarget task.target task.expression task.args.evalTargetName)
   evaluationResultFromLogger logger . Right =<< evaluateDirectly env task
 
--- | Handle a task of the executor protocol with the executor's persistent worker state.
-evaluateTask :: MVar WorkerState -> ExecutorTask -> IO EvaluationResult
-evaluateTask state = \case
-  EvaluateModule task -> evaluateModule state task
-  EvaluatePlan _ -> executorError (Unsupported "Evaluating a bytecode plan requires the plan session")
+-- | Handle a 'Types.Executor.Protocol.EvaluatePlan': link the bytecode plan in the executor's plan session and run its
+-- entry.
+evaluatePlan :: String -> PlanSessionVar -> PlanRequest -> IO EvaluationResult
+evaluatePlan name planVar plan = do
+  logger <- newLogger <$> newPrefixedLog (Just name) Nothing
+  executePlan planVar plan >>= evaluationResultFromLogger logger
+
+-- | Handle a task of the executor protocol with the executor's persistent worker state and plan session.
+--
+-- TODO do we really need two capture mechanisms (the logger's messages and the output router)?
+evaluateTask :: String -> MVar WorkerState -> PlanSessionVar -> ExecutorTask -> IO EvaluationResult
+evaluateTask name state planVar = \case
+  EvaluateModule task -> evaluateModule name state task
+  EvaluatePlan plan -> evaluatePlan name planVar plan
+  EvaluateConfig _ -> executorError (Unsupported "Evaluating a server config requires the ghc-server executor")

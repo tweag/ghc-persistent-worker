@@ -46,7 +46,7 @@ import Types.Args (emptyArgs)
 import Types.CachedDeps (CachedBuildPlan (..), CachedBuildPlans (..), CachedUnit (..), JsonFs (..))
 import Types.Evaluation.Report (EvalReport (..), EvalStatus (..), evalAborted, evalReport)
 import Types.Executor.Protocol (Captured (..), EvaluationResult (..), ExecutorError (..))
-import Types.Log (Logger (..), debugT, newLog)
+import Types.Log (Logger (..), debugT, newPrefixedLog)
 import Types.Settings (defaultSettings)
 import Types.State (WorkerState)
 import Types.Executors.State (newExecutorsState)
@@ -172,9 +172,10 @@ resolveConfig = \case
 -- | Run one evaluation against the given 'Types.State.WorkerState' with a fresh in-memory logger and assemble the
 -- 'EvaluationResult', whose captured output is empty.
 -- Persistent executors capture the output of each call in 'Internal.Executor.Run.serveTasks'.
-evalUncaptured :: MVar WorkerState -> ProcessEvalConfig -> IO EvaluationResult
-evalUncaptured stateVar config = do
-  logger <- newLogger <$> newLog Nothing
+-- The optional prefix is used for the log file name.
+evalUncaptured :: Maybe String -> MVar WorkerState -> ProcessEvalConfig -> IO EvaluationResult
+evalUncaptured prefix stateVar config = do
+  logger <- newLogger <$> newPrefixedLog prefix Nothing
   outcome <- runEval logger stateVar config
   evaluationResultFromLogger logger outcome
 
@@ -182,7 +183,7 @@ evalUncaptured stateVar config = do
 -- the file descriptors.
 evalResult :: MVar WorkerState -> ProcessEvalConfig -> IO EvaluationResult
 evalResult stateVar config = do
-  (stderr, (stdout, result)) <- hCapture [IO.stderr] (capture (evalUncaptured stateVar config))
+  (stderr, (stdout, result)) <- hCapture [IO.stderr] (capture (evalUncaptured Nothing stateVar config))
   pure result {captured = Captured {stdout = pack stdout, stderr = pack stderr}}
 
 -- | The result for a call whose config could not be decoded.

@@ -40,7 +40,7 @@ data Feature =
   -- @.gbc@ files (see 'Internal.Executor.PayloadArena'). Only effective with the GBC backport.
   FeatureSharedPayloads
   |
-  -- | Run executor tasks from bytecode plans (see 'GhcWorker.Executors.Plan') instead of in the executor's module mode,
+  -- | Run executor tasks from bytecode plans (see 'Internal.Executors.Plan') instead of in the executor's module mode,
   -- which restores the unit from the cache like a one-shot child. Modules that can't be run from a plan use module mode
   -- regardless. Only effective with the GBC backport, where it is enabled by default; otherwise module mode is always
   -- used.
