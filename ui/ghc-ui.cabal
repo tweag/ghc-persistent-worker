@@ -33,33 +33,61 @@ library
   import: all
   hs-source-dirs: lib
   exposed-modules:
-    Ghc.Ui.Attr
     Ghc.Ui.App
+    Ghc.Ui.Attr
+    Ghc.Ui.Cli
+    Ghc.Ui.Data.Executors
+    Ghc.Ui.Data.Log
     Ghc.Ui.Data.Main
+    Ghc.Ui.Data.Name
+    Ghc.Ui.Data.OpLog
+    Ghc.Ui.Data.Project
+    Ghc.Ui.Data.ServerApi
+    Ghc.Ui.Data.ServerConnection
+    Ghc.Ui.Data.ServerHandlers
+    Ghc.Ui.Data.ServerProcess
     Ghc.Ui.Data.Session
     Ghc.Ui.Data.Sessions
-    Ghc.Ui.Data.ServerApi
+    Ghc.Ui.Data.Settings
     Ghc.Ui.Data.Tasks
-    Ghc.Ui.Data.Name
     Ghc.Ui.Data.WorkerId
+    Ghc.Ui.Event.Executors
+    Ghc.Ui.Event.Log
     Ghc.Ui.Event.Main
+    Ghc.Ui.Event.OpLog
     Ghc.Ui.Event.Popup
+    Ghc.Ui.Event.Project
     Ghc.Ui.Event.Session
     Ghc.Ui.Event.Sessions
+    Ghc.Ui.Event.Settings
     Ghc.Ui.Event.Tasks
-    Ghc.Ui.Render.Format
     Ghc.Ui.GhcDebug
-    Ghc.Ui.Grpc
-    Ghc.Ui.ModuleSelector
+    Ghc.Ui.Monad
+    Ghc.Ui.OpLog
+    Ghc.Ui.Render.Executors
+    Ghc.Ui.Render.Format
+    Ghc.Ui.Render.Layout
+    Ghc.Ui.Render.Log
+    Ghc.Ui.Render.Logo
     Ghc.Ui.Render.Main
+    Ghc.Ui.Render.OpLog
     Ghc.Ui.Render.Popup
+    Ghc.Ui.Render.Project
+    Ghc.Ui.Render.Section
     Ghc.Ui.Render.Session
     Ghc.Ui.Render.Sessions
+    Ghc.Ui.Render.Settings
+    Ghc.Ui.Render.Target
     Ghc.Ui.Render.Tasks
     Ghc.Ui.Run
-    Ghc.Ui.Utils
+    Ghc.Ui.Server.Api
+    Ghc.Ui.Server.Monad
+    Ghc.Ui.Server.Process
+    Ghc.Ui.Server.Start
+    Ghc.Ui.Server.Stop
   build-depends:
     aeson,
+    async,
     binary,
     brick,
     buck-worker-internal,
@@ -67,6 +95,8 @@ library
     buck-worker-types,
     bytestring,
     containers,
+    exceptions,
+    extra,
     generic-lens,
     ghc-debug-brick,
     directory,
@@ -74,10 +104,16 @@ library
     fsnotify,
     grapesy,
     lens,
-    microlens-platform,
+    lifted-async,
+    lifted-base,
+    mtl,
+    network,
+    optparse-applicative,
+    os-string,
+    typed-process,
     text,
     time,
-    transformers,
+    unix,
     vty
 
 executable ghc-ui

@@ -1,13 +1,31 @@
 module Ghc.Ui.Data.Name where
 
+import Data.Generics.Labels ()
+
 data Name =
+  Global
+  |
   Tasks
   |
   TaskDetails
   |
-  ModuleSelector
+  Project
   |
-  ModuleDetails
+  Settings
+  |
+  Executors
   |
   Sessions
+  |
+  StartServer
+  |
+  StartServerRoot
+  |
+  StartServerOptions
+  |
+  Log
+  |
+  OpLog
+  |
+  OpLogDebug
   deriving stock (Eq, Ord, Show)

@@ -1,33 +1,39 @@
 module Ghc.Ui.Data.Session where
 
-import Data.Generics.Labels ()
 import Data.Map qualified as Map
 import Data.Map (Map)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import GHC.Generics (Generic)
+import Ghc.Ui.Data.Log qualified as Log
+import Ghc.Ui.Data.Log (LogState)
+import Ghc.Ui.Data.Executors qualified as Executors
+import Ghc.Ui.Data.Executors (ExecutorsState)
+import Ghc.Ui.Data.Project qualified as Project
+import Ghc.Ui.Data.Project (ProjectState)
+import Ghc.Ui.Data.Settings qualified as Settings
+import Ghc.Ui.Data.Settings (SettingsState)
 import qualified Ghc.Ui.Data.Tasks as Tasks
 import Ghc.Ui.Data.Tasks (TasksState)
 import Ghc.Ui.Data.WorkerId (WorkerId)
-import Ghc.Ui.ModuleSelector qualified as ModuleSelector
-import Network.GRPC.Client (Connection)
-import Types.Api (Event, Target)
+import Ghc.Ui.Data.ServerConnection (ServerConnection)
+import Types.Api qualified as Api
 
-newtype Id =
-  Id { text :: Text }
+newtype SessionId =
+  SessionId { text :: Text }
   deriving stock (Eq, Ord, Show)
 
 data Worker =
   Worker {
     workerId :: WorkerId,
-    connection :: Connection,
+    connection :: ServerConnection,
     stats :: Stats
   }
   deriving stock (Generic)
 
 data Stats =
   Stats {
-    memory :: Map.Map String Int, -- in bytes
+    memory :: Map Text Int, -- in bytes
     gc_cpu_ns :: Int,
     cpu_ns :: Int
   }
@@ -50,30 +56,37 @@ instance Monoid Stats where
 
 data SessionState =
   SessionState {
-    title :: String,
+    sessionId :: SessionId,
     workers :: Map WorkerId Worker,
-    activeTasks :: TasksState,
-    modules :: ModuleSelector.State,
-    sesStartTime :: UTCTime,
-    sesEndTime :: Maybe UTCTime,
+    tasks :: TasksState,
+    project :: ProjectState,
+    settings :: SettingsState,
+    executors :: ExecutorsState,
+    log :: LogState,
+    startTime :: UTCTime,
+    endTime :: Maybe UTCTime,
     finishedWorkerStats :: Stats
   }
   deriving stock (Generic)
 
 data SessionEvent =
-  InstrEvent WorkerId Event
-  |
-  -- | The worker did not accept a rebuild of the target, for the reason in the message.
-  RebuildFailed WorkerId Target Text
+  ApiEvent {
+    worker :: WorkerId,
+    event :: Api.Event
+  }
+  deriving stock (Show)
 
-initialState :: String -> UTCTime -> SessionState
-initialState title startTime =
+initialState :: SessionId -> UTCTime -> SessionState
+initialState sessionId startTime =
   SessionState {
-    title,
+    sessionId,
     workers = [],
-    activeTasks = Tasks.initialState,
-    modules = ModuleSelector.initialState,
-    sesStartTime = startTime,
-    sesEndTime = Nothing,
+    tasks = Tasks.initialState,
+    project = Project.initialState,
+    settings = Settings.initialState,
+    executors = Executors.initialState,
+    log = Log.initialState,
+    startTime = startTime,
+    endTime = Nothing,
     finishedWorkerStats = mempty
   }
