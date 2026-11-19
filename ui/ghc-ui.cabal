@@ -120,7 +120,7 @@ executable ghc-ui
   main-is: Main.hs
   hs-source-dirs: app
   ghc-options:
-    -threaded -rtsopts -with-rtsopts=-N -O2
+    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
     base,
     ghc-ui
