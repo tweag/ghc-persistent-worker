@@ -44,6 +44,7 @@
 
       executables.ghc-worker = {
         source-dirs = "app/ghc-worker";
+        dependencies = ["buck-worker-types"];
       };
 
       tests.ghc-worker-test = {

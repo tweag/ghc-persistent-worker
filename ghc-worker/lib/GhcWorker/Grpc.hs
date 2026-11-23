@@ -77,7 +77,7 @@ triggerTask = \case
     pure (ApiFailure "Cannot trigger metadata")
   TaskTrigger {task = Build _rebuild} ->
     pure (ApiFailure "Cannot trigger build")
-  TaskTrigger {task = Execute {}} ->
+  TaskTrigger {task = Execute _} ->
     pure (ApiFailure "Cannot trigger execute")
 
 -- | Toggle a 'Feature' in 'WorkerState'.

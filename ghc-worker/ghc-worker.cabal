@@ -117,6 +117,7 @@ executable ghc-worker
   else
       ghc-options: "-with-rtsopts=-K512M -I5 -A128M -T -N"
   build-depends:
+    buck-worker-types,
     ghc-worker
 
 test-suite ghc-worker-test
