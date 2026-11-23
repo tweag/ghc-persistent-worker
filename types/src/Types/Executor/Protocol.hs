@@ -4,7 +4,7 @@ module Types.Executor.Protocol where
 import Data.Aeson (FromJSON, ToJSON, Value)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Types.Api (ExecutorStatus, RequestId)
+import Types.Api (ExecutorStatus, OutputStream, RequestId)
 import Types.Evaluation.Module (ModuleEvaluation)
 import Types.Evaluation.Report (EvalReport, evalAborted)
 import Types.ExecutorPlan (PlanRequest)
@@ -33,9 +33,22 @@ data ExecutorRequest =
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
+-- | A line written to stdio by an executor process.
+-- If possible, the corresponding task is determined by thread ID.
+data OutputLine =
+  OutputLine {
+    task :: Maybe RequestId,
+    stream :: OutputStream,
+    line :: Text
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (ToJSON, FromJSON)
+
 -- | The payload of the streaming @Events@ method of the gRPC service @executor@.
 data ExecutorEvent =
   StatusEvent ExecutorStatus
+  |
+  OutputEvent OutputLine
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 

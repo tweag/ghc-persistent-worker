@@ -15,7 +15,7 @@ import System.OsPath.Extra (OsPath, fromOsPath, osp)
 import System.Process.Typed (createPipe, getExitCode, getPid, proc, setStdin, waitExitCode, withProcessTerm)
 import Types.Api (Event (..), ExecutorId)
 import Types.Either (leftA)
-import Types.Executor.Protocol (ExecutorEvent (..))
+import Types.Executor.Protocol (ExecutorEvent (..), OutputLine (..))
 import Types.Executor.Transport (ExecutorTransport (..))
 import Types.Executors.Process (ExecutorProcess (..), ExecutorProcessError (..))
 import Types.Executors.State (ExecutorState (..))
@@ -102,3 +102,5 @@ watchExecutor ExecutorsEnv {publishEvent, transport, logger} executor ExecutorPr
       transport.events logger socket \case
         StatusEvent status ->
           publishEvent ExecutorUpdate {executor, pid, status}
+        OutputEvent OutputLine {task, stream, line} ->
+          publishEvent ExecutorOutput {executor, task, stream, line}
