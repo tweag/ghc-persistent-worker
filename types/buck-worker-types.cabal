@@ -60,6 +60,7 @@ library
     Types.Executor.Transport
     Types.Executors.Process
     Types.Executors.State
+    Types.ExecutorPlan
     Types.FeatureFlags
     Types.Imports
     Types.JsonFs
@@ -89,6 +90,7 @@ library
     os-string,
     split,
     text,
+    time,
     typed-process
 
   if (flag(mwb))

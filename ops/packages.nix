@@ -252,6 +252,7 @@
           "os-string"
           "split"
           "text"
+          "time"
           "typed-process"
         ];
         source-dirs = "src";
