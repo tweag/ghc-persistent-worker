@@ -2,7 +2,8 @@
   description = "GHC persistent worker";
 
   inputs = {
-    hix.url = "github:tek/hix";
+    hix.url = "github:tek/hix/c3b14e3c7902a37fe24ebd42a93aea9b5292404c";
+    # TODO What was this needed for?
     hix.inputs.nixpkgs.url = "github:nixos/nixpkgs/b2243f41e860ac85c0b446eadc6930359b294e79";
     ghc-debug = {
       url = "git+https://gitlab.haskell.org/ghc/ghc-debug";
@@ -44,6 +45,7 @@
           bootCompiler = "ghc9103";
         };
       };
+
     };
 
     nixpkgs = {

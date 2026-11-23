@@ -4,6 +4,7 @@
   sharedExeOverrides = {modify, hsLibC, ...}: {
     ghc-proxy = modify hsLibC.enableSharedExecutables;
     ghc-worker = modify hsLibC.enableSharedExecutables;
+    ghc-server = modify hsLibC.enableSharedExecutables;
   };
 
   allPackages = value: {
@@ -25,7 +26,7 @@
     opts = ghcOptions ["-finfo-table-map" "-fdistinct-constructor-tables"];
   in allPackages opts;
 
-  buckBinOverrides = {overrideAttrs, notest, nodoc, ...}: {
+  buckBinOverrides = {notest, ...}: {
     ghc-worker = notest;
   };
 
@@ -96,6 +97,27 @@
   mkGithub = {force, source, nodoc, ...}: {owner ? "tek", repo, rev, hash, path ? ""}:
     nodoc (force (source.sub (config.pkgs.fetchFromGitHub { inherit owner repo rev hash; }) path));
 
+  # Flags and CPP options for GHC 9.14 with the unit index, downsweep cache, abstract linkables and bytecode artifact
+  # (.gbc) patches.
+  ghc914Flags = ["unit-index" "downsweep-cache" "linkables" "gbc"];
+
+  ghc914Env = {
+    package-set.extends = "mercury-ghc9141";
+    overrides = commonOverrides ghc914Flags ++ [ipeOverrides];
+    ghci.args = ["-DUNIT_INDEX" "-DDOWNSWEEP_CACHE" "-DLINKABLES" "-DGBC" "-DOSPATH_PKGDB"];
+  };
+
+  # GBC build without tests, used by the tool apps.
+  # Hix's builtin env named `profiled` enables profiling, so the same definition yields a profiled and a plain build.
+  gbcToolEnv = defaultEnv [] // ghc914Env // {
+    overrides = [
+      envOverrides
+      (overrides_mwb_flag ghc914Flags)
+      ipeOverrides
+      ({notest, ...}: { ghc-worker = notest; ghc-server = notest; })
+    ];
+  };
+
 in {
 
   envs.ghc910 = {
@@ -103,7 +125,7 @@ in {
     overrides = [envOverrides ({notest, ...}: { ghc-worker = notest; })];
   };
 
-  envs.dev = latestEnv [] // {
+  envs.dev = defaultEnv [] // ghc914Env // {
     buildInputs = pkgs: [pkgs.zlib pkgs.snappy pkgs.protobuf build.envs.dev.toolchain.packages.proto-lens-protoc];
   };
 
@@ -117,13 +139,26 @@ in {
     haskellPackages = ["tasty-hunit"];
   };
 
-  envs.profiled = defaultEnv [({notest, ...}: { ghc-worker = notest; ghc-server = notest; })];
+  envs.profiled = gbcToolEnv;
 
-  envs.mercury-ghc9141 = defaultEnv [] // {
+  # Dynamically linked, so that the internal interpreter of executors reuses the process's package libraries instead
+  # of loading the static archives with the RTS linker (~370 MB anonymous memory per executor).
+  envs.gbc-tools = gbcToolEnv // {
+    overrides = gbcToolEnv.overrides ++ [
+      ({modify, hsLibC, ...}: { ghc-server = modify hsLibC.enableSharedExecutables; })
+    ];
+  };
+
+  envs.profiled-linkables = latestEnv [
+    ({notest, ...}: { ghc-worker = notest; ghc-server = notest; })
+  ] // {
+    hls.enable = lib.mkForce false;
+    package-set.extends = "profiled-linkables";
+    profiling = true;
+  };
+
+  envs.mercury-ghc9141 = defaultEnv [] // ghc914Env // {
     expose.scoped = true;
-    package-set.extends = "mercury-ghc9141";
-    overrides = commonOverrides ["unit-index" "downsweep-cache" "linkables" "gbc"] ++ [ipeOverrides];
-    ghci.args = ["-DUNIT_INDEX" "-DDOWNSWEEP_CACHE" "-DLINKABLES" "-DGBC" "-DOSPATH_PKGDB"];
   };
 
   # This environment is for building the worker with an externally provided, impure GHC.
@@ -186,6 +221,10 @@ in {
     };
   };
 
+  package-sets.profiled-linkables = {
+    extends = "mercury-ghc9101";
+  };
+
   package-sets.mercury-ghc9141 = {
     compiler = "mercury-ghc9141";
     overrides = api@{hackage, force, notest, ...}: let
@@ -194,6 +233,11 @@ in {
       base64 = force;
       bitwise = force;
       brick = force;
+      Cabal = hackage "3.16.1.0" "0gi5vxrc5bph99kh04yiicl6ficdav3y366w6jv5vrivm665jlkp";
+      Cabal-syntax = hackage "3.16.1.0" "1gy35b9gfday2nqqvnznjxkr59hdsrfa10cg5r6ykm5nvphi1d85";
+      HTTP = force (hackage "4000.5.0" "0l9fdcyd7zbi7gz3v7wr0whh1c99hj042wld3hq37nms5ns70p1q");
+      # cabal-install = hackage "3.16.0.0" "19j0n6hwj4kvdipl20kzqi66l27q16jjwd7mz90m8s1ckwc9zvm4";
+      # cabal-install-solver = hackage "3.16.0.0" "1z8g2pzj4m1n1v6x6pjxhjba9m95d2x1zg4mwim1vl78i0v4nyl3";
       config-ini = force;
       lens-family = force;
       lens-family-core = force;
@@ -201,14 +245,13 @@ in {
       proto-lens-protobuf-types = force;
       proto-lens-protoc = force;
       proto-lens-runtime = force;
+      string-interpolate = force;
+      tasty = hackage "1.5.4" "0x6khif6n0rzfgkvrbiagg1sj0lwmjfr6qarjnjwmb9ywdk7598b";
+      generic-lens = notest;
 
       # Test error happened since GHC error message format changed.
       # TODO: investigate and update.
       sandwich = notest;
-
-      string-interpolate = force;
-      tasty = hackage "1.5.4" "0x6khif6n0rzfgkvrbiagg1sj0lwmjfr6qarjnjwmb9ywdk7598b";
-      generic-lens = notest;
 
       proto-lens-setup = github {
         repo = "proto-lens";
