@@ -21,7 +21,7 @@ import GhcServer.Grpc (serverMethods)
 import GhcServer.Handler (serverContext)
 import GhcServer.Optparse (readPath)
 import GhcServer.Path (socketDirName, socketPath)
-import GhcWorker.Run (ExecutorOptions, executorParser)
+import GhcWorker.Run (ExecutorOptions, captureStdioParser, executorParser)
 import Options.Applicative (
   Parser,
   ParserInfo,
@@ -116,7 +116,7 @@ serverConfigParser = do
   maxJobs <- option auto (long "jobs" <> short 'j' <> metavar "N" <> help "Maximum concurrent jobs" <> value 4)
   verbose <- switch (long "verbose" <> short 'v' <> help "Print the build log on success")
   jsonConfig <- switch (long "json-config" <> help "Force unit.json-based project discovery even if a .cabal file is present")
-  settings <- featureFlagsParser
+  settings <- captureStdioParser <*> featureFlagsParser
   executorRts <- words <$> strOption (
     long "executor-rts"
     <> metavar "OPTS"

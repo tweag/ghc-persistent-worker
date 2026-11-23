@@ -337,7 +337,7 @@ spawnRegistered env options = do
   childRss env.executors >>= traverse_ (putStrLn . ("[idle] child " ++))
   childMappings env.executors >>= traverse_ (putStrLn . ("[idle] map " ++))
   where
-    settings = defaultSettings {executorRts = options.childRts}
+    settings = defaultSettings {executorCaptureStdio = True, executorRts = options.childRts}
 
 -- | Run one round and check its result and the number of sent modules, returning whether both match.
 round_ :: ExecutorsEnv -> GbcTransportOptions -> PayloadTransport -> String -> Int -> Int -> IO Bool
