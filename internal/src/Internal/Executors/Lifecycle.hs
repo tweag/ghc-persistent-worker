@@ -19,7 +19,7 @@ import Types.Api (ExecutorId (..), RequestId, memoryUsageZero)
 import Types.Executor.Protocol (EvaluationResult, ExecutorTask, ExecutorsError (..))
 import Types.Executor.Transport (ExecutorTransport (..))
 import Types.Executors.Process (ExecutorProcess (..), ExecutorProcessError, displayExecutorProcessError)
-import Types.Executors.State (ExecutorState (..), ExecutorsState (..))
+import Types.Executors.State (ExecutorState (..), ExecutorsState (..), emptyExecutorLoaded)
 import Types.Settings (Settings (..))
 import Types.Text (showText)
 
@@ -71,7 +71,7 @@ acquireExecutor canReuse env executorId =
         Just (Left err) ->
           throwText (displayExecutorProcessError err)
         Just (Right executor) -> do
-          let state = ExecutorState {executor, thread, memory = memoryUsageZero}
+          let state = ExecutorState {executor, thread, loaded = emptyExecutorLoaded, memory = memoryUsageZero}
           pure (executors & executorLens executorId ?~ state, state)
 
     startupTimeout = 4
