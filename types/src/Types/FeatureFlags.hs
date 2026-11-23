@@ -29,6 +29,16 @@ data Feature =
   |
   -- | Load bytecode from @.gbc@ artifacts when they're available.
   FeatureGbc
+  |
+  -- | Share already-compiled bytecode between the main @ghc-server@ process and its execute-subprocess child
+  -- via a @\/dev\/shm@-backed @mmap@ region (see 'GhcServer.Build.SharedBytecode'). When disabled, the
+  -- subprocess falls back to the basic approach of restoring cached interfaces\/objects and compiling Core
+  -- bindings to bytecode itself (see 'Internal.Cache.Hpt.loadCachedByteCode').
+  FeatureSharedMemory
+  |
+  -- | Transfer the bytecode payloads of executor plans through an append-only segment in shared memory instead of
+  -- @.gbc@ files (see 'Internal.Executor.PayloadArena'). Only effective with the GBC backport.
+  FeatureSharedPayloads
   deriving stock (Eq, Show, Ord, Enum, Bounded, Generic)
   deriving anyclass (Binary, FromJSON, ToJSON)
 
@@ -45,4 +55,6 @@ parseFeatureFlag = \case
   "lazy-byte-code" -> Right FeatureLazyByteCode
   "incr-mod-graph" -> Right FeatureIncrModGraph
   "gbc" -> Right FeatureGbc
+  "shared-memory" -> Right FeatureSharedMemory
+  "shared-payloads" -> Right FeatureSharedPayloads
   flag -> Left ("Invalid feature flag: " <> flag)
