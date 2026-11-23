@@ -223,7 +223,8 @@ instance Data.ProtoLens.Service.Types.HasMethodImpl Executor "events" where
 packedFileDescriptor :: Data.ByteString.ByteString
 packedFileDescriptor
   = "\n\
-    \\SOexecutor.proto\DC2\bexecutor\"#\n\
+    \\SOexecutor.proto\DC2\bexecutor\"\a\n\
+    \\ENQEmpty\"#\n\
     \\aEncoded\DC2\CAN\n\
     \\apayload\CAN\SOH \SOH(\fR\apayload\"\a\n\
     \\ENQEmpty2p\n\
@@ -235,18 +236,23 @@ packedFileDescriptor
     \\SOH\f\DC2\ETX\NUL\NUL\DC2\n\
     \\b\n\
     \\SOH\STX\DC2\ETX\STX\NUL\DC1\n\
+    \\t\n\
+    \\STX\EOT\NUL\DC2\ETX\EOT\NUL\DLE\n\
     \\n\
     \\n\
-    \\STX\EOT\NUL\DC2\EOT\EOT\NUL\ACK\SOH\n\
+    \\ETX\EOT\NUL\SOH\DC2\ETX\EOT\b\r\n\
     \\n\
     \\n\
-    \\ETX\EOT\NUL\SOH\DC2\ETX\EOT\b\SI\n\
+    \\STX\EOT\SOH\DC2\EOT\ACK\NUL\b\SOH\n\
+    \\n\
+    \\n\
+    \\ETX\EOT\SOH\SOH\DC2\ETX\ACK\b\SI\n\
     \\v\n\
-    \\EOT\EOT\NUL\STX\NUL\DC2\ETX\ENQ\STX\DC4\n\
+    \\EOT\EOT\SOH\STX\NUL\DC2\ETX\a\STX\DC4\n\
     \\f\n\
-    \\ENQ\EOT\NUL\STX\NUL\ENQ\DC2\ETX\ENQ\STX\a\n\
+    \\ENQ\EOT\SOH\STX\NUL\ENQ\DC2\ETX\a\STX\a\n\
     \\f\n\
-    \\ENQ\EOT\NUL\STX\NUL\SOH\DC2\ETX\ENQ\b\SI\n\
+    \\ENQ\EOT\SOH\STX\NUL\SOH\DC2\ETX\a\b\SI\n\
     \\f\n\
     \\ENQ\EOT\NUL\STX\NUL\ETX\DC2\ETX\ENQ\DC2\DC3\n\
     \\t\n\
