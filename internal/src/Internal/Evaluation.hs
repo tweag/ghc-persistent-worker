@@ -1,3 +1,6 @@
+{-# LANGUAGE CPP #-}
+-- TODO is this needed?
+{-# OPTIONS_GHC -Wno-incomplete-uni-patterns #-}
 -- | Core logic for bytecode evaluation.
 module Internal.Evaluation where
 
@@ -8,7 +11,13 @@ import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT,
 import Data.Text (Text)
 import GHC (Ghc, getSession, getSessionDynFlags, setInteractiveDynFlags, setSession)
 import GHC.Driver.DynFlags (wopt_unset)
-import GHC.Driver.Env (hscInterp, hscSetActiveUnitId, hscUpdateFlags, mkInteractiveHscEnv, runInteractiveHsc)
+import GHC.Driver.Env (
+  hscInterp,
+  hscSetActiveUnitId,
+  hscUpdateFlags,
+  mkInteractiveHscEnv,
+  runInteractiveHsc,
+  )
 import GHC.Driver.Env.Types (HscEnv (..))
 import GHC.Driver.Flags (WarningFlag (Opt_WarnUnusedLocalBinds))
 import GHC.Driver.Main (hscParseStmtWithLocation, hscParsedStmt)
