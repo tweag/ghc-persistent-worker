@@ -7,6 +7,7 @@ import Data.List.NonEmpty (nonEmpty)
 import Data.Text (Text, pack)
 import Internal.Evaluation.Run (evaluateDirectly)
 import Internal.Executor.Load (PlanSessionVar, executePlan)
+import Internal.Executor.Output (Attach)
 import Internal.Log (newLogger)
 import Internal.Memory (maxMemoryUsage)
 import Types.Args (Args (..))
@@ -81,16 +82,16 @@ evaluateModuleWith logger state task = do
 
 -- | Handle a 'Types.Executor.Protocol.EvaluatePlan': link the bytecode plan in the executor's plan session and run its
 -- entry.
-evaluatePlan :: String -> PlanSessionVar -> PlanRequest -> IO EvaluationResult
-evaluatePlan name planVar plan = do
+evaluatePlan :: String -> PlanSessionVar -> Attach -> PlanRequest -> IO EvaluationResult
+evaluatePlan name planVar attach plan = do
   logger <- newLogger <$> newPrefixedLog (Just name) Nothing
-  executePlan planVar plan >>= evaluationResultFromLogger logger
+  executePlan planVar attach plan >>= evaluationResultFromLogger logger
 
 -- | Handle a task of the executor protocol with the executor's persistent worker state and plan session.
 --
 -- TODO do we really need two capture mechanisms (the logger's messages and the output router)?
-evaluateTask :: String -> MVar WorkerState -> PlanSessionVar -> ExecutorTask -> IO EvaluationResult
-evaluateTask name state planVar = \case
+evaluateTask :: String -> MVar WorkerState -> PlanSessionVar -> Attach -> ExecutorTask -> IO EvaluationResult
+evaluateTask name state planVar attach = \case
   EvaluateModule task -> evaluateModule name state task
-  EvaluatePlan plan -> evaluatePlan name planVar plan
+  EvaluatePlan plan -> evaluatePlan name planVar attach plan
   EvaluateConfig _ -> executorError (Unsupported "Evaluating a server config requires the ghc-server executor")

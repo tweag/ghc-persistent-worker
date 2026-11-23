@@ -14,6 +14,7 @@ import GhcServer.Build.ProcessChild (configInvalidResult, evalUncaptured)
 import GhcWorker.Run (ExecutorOptions (..), executorInfo, readExecutorSettings)
 import Internal.Executor.Evaluation (evaluatePlan, executorError)
 import Internal.Executor.Load (PlanSessionVar, newPlanSessionVar)
+import Internal.Executor.Output (Attach)
 import Internal.Executor.Run (serveTasks)
 import Internal.State (newState)
 import Options.Applicative (defaultPrefs, execParserPure, handleParseResult)
@@ -25,11 +26,11 @@ import Types.State (WorkerState)
 -- Config tasks share the executor's 'Types.State.WorkerState' and are serialized with the given lock, whereas plans run
 -- concurrently.
 -- The name prefixes the log files.
-dispatchTask :: String -> MVar () -> MVar WorkerState -> PlanSessionVar -> ExecutorTask -> IO EvaluationResult
-dispatchTask name moduleLock stateVar planVar = \case
+dispatchTask :: String -> MVar () -> MVar WorkerState -> PlanSessionVar -> Attach -> ExecutorTask -> IO EvaluationResult
+dispatchTask name moduleLock stateVar planVar attach = \case
   EvaluateConfig value ->
     withMVar moduleLock \ () -> either configInvalidResult (evalUncaptured (Just name) stateVar) (decodeConfig value)
-  EvaluatePlan plan -> evaluatePlan name planVar plan
+  EvaluatePlan plan -> evaluatePlan name planVar attach plan
   EvaluateModule _ -> executorError (Unsupported "Evaluating a module task requires the ghc-worker executor")
   where
     decodeConfig value =
@@ -45,7 +46,7 @@ runExecutor ExecutorOptions {socket, name, settings = settingsFile} = do
   stateVar <- newState settings
   planVar <- newPlanSessionVar
   moduleLock <- newMVar ()
-  serveTasks (dispatchTask name moduleLock stateVar planVar) (serveGrpcExecutor socket)
+  serveTasks settings (dispatchTask name moduleLock stateVar planVar) (serveGrpcExecutor socket)
 
 -- | Run the executor mode with the arguments following the @executor@ command, for executables with their own
 -- command line that relaunch themselves as executors.

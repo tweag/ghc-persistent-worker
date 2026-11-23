@@ -186,7 +186,8 @@ data OutputRouting =
     -- | Run an @Events@ stream with a source of the output events published while it runs.
     subscribe :: (STM ExecutorEvent -> IO ()) -> IO (),
     -- | Run an evaluation for a request, returning its result with the output it wrote in the 'Captured' field.
-    scoped :: RequestId -> IO EvaluationResult -> IO EvaluationResult
+    -- The evaluation receives an 'Attach' for threads it hands work to.
+    scoped :: RequestId -> (Attach -> IO EvaluationResult) -> IO EvaluationResult
   }
 
 -- | Allocate the output routing for the duration of the callback.
@@ -205,8 +206,8 @@ withOutputRouting settings use
       OutputRouting {
         subscribe = \ consume -> withSubscription router (consume . readTChan),
         scoped = \ requestId evaluate -> do
-          (captured, result) <- scopedTask router requestId \ _ -> evaluate
+          (captured, result) <- scopedTask router requestId evaluate
           pure result {captured}
       }
 
-    disabled = OutputRouting {subscribe = \ consume -> consume retry, scoped = const id}
+    disabled = OutputRouting {subscribe = \ consume -> consume retry, scoped = \ _ evaluate -> evaluate (Attach id)}

@@ -12,6 +12,7 @@ module Internal.Executor.Load where
 
 import Control.Concurrent.MVar (MVar, newMVar)
 import Data.Text (Text)
+import Internal.Executor.Output (Attach)
 import Types.Evaluation.Report (EvalReport (..), EvalStatus (..), evalAborted, evalReport)
 import Types.Executor.Protocol (ExecutorError (..))
 import Types.ExecutorPlan (PlanRequest (..))
@@ -42,6 +43,7 @@ import GHC.Types.Name.Occurrence (mkVarOcc)
 import GHC.Types.Unique.DSet (emptyUniqDSet)
 import GHC.Unit.Types (UnitId, mkModule, stringToUnit, stringToUnitId)
 import Internal.Executor.GbcBuffer (decodeByteCode)
+import Internal.Executor.Output (withAttached)
 import Internal.Executor.PayloadArena (SegmentMappings, newSegmentMappings, sliceBytes)
 import Internal.Session (simpleSessionWithDebugLog)
 import Internal.State (newState)
@@ -112,10 +114,11 @@ startPlanSession options = do
   fmap (const PlanSession {options, jobs, libs, segments, linkLock, linked}) <$> takeMVar ready
 
 -- | Run a job in a thread of the session and wait for its result.
-runInSession :: PlanSession -> (HscEnv -> IO a) -> IO (Either Text a)
-runInSession session job = do
+-- The thread is attached to the call's output while the job runs.
+runInSession :: PlanSession -> Attach -> (HscEnv -> IO a) -> IO (Either Text a)
+runInSession session attach job = do
   result <- newEmptyMVar
-  putMVar session.jobs \ env -> try @SomeException (job env) >>= putMVar result
+  putMVar session.jobs \ env -> try @SomeException (withAttached attach (job env)) >>= putMVar result
   either (Left . pack . displayException) Right <$> takeMVar result
 
 -- | The session for the request's options, started on first use.
@@ -229,20 +232,20 @@ flushInterpHandles env =
     (fhv, _, _) <- loadName (hscInterp env) env name
     evalIO (hscInterp env) fhv
 -- | Serve a plan request in the executor's session.
-executePlan :: PlanSessionVar -> PlanRequest -> IO (Either ExecutorError EvalReport)
-executePlan var request =
+executePlan :: PlanSessionVar -> Attach -> PlanRequest -> IO (Either ExecutorError EvalReport)
+executePlan var attach request =
   ensurePlanSession var request.ghcOptions >>= \case
     Left err -> pure (Left err)
     Right session ->
-      runInSession session (\ env -> runPlan session env request) >>= \case
+      runInSession session attach (\ env -> runPlan session env request) >>= \case
         Left err -> pure (Left (LoadFailed err))
         Right (Left err) -> pure (Left (LoadFailed err))
         Right (Right outcome) -> pure (Right outcome)
 
 #else
 
-executePlan :: PlanSessionVar -> PlanRequest -> IO (Either ExecutorError EvalReport)
-executePlan _ _ =
+executePlan :: PlanSessionVar -> Attach -> PlanRequest -> IO (Either ExecutorError EvalReport)
+executePlan _ _ _ =
   pure (Left (LoadFailed ("Bytecode plans require a GHC with the GBC backport" :: Text)))
 
 #endif
