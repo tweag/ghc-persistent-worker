@@ -34,6 +34,7 @@
           "ghc"
           "ghc-debug-stub"
           "grapesy"
+          "mmap"
           "optparse-applicative"
           "os-string"
           "process"
@@ -201,12 +202,14 @@
           "ghc-boot"
           "hashable"
           "lens"
+          "mmap"
           "stm"
           "temporary"
           "text"
           "time"
           "transformers"
           "typed-process"
+          "unix"
         ];
         source-dirs = "src";
         ghc-options = ["-O2"];

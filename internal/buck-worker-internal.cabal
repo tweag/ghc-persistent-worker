@@ -117,6 +117,8 @@ library
                       Internal.Evaluation.Result
                       Internal.Evaluation.Run
                       Internal.Executor.Evaluation
+                      Internal.Executor.GbcBuffer
+                      Internal.Executor.PayloadArena
                       Internal.Executor.Run
                       Internal.Executor.Status
                       Internal.Executors.Process
@@ -159,12 +161,14 @@ library
                       ghci,
                       hashable,
                       lens,
+                      mmap,
                       stm,
                       temporary,
                       text,
                       time,
                       transformers,
-                      typed-process
+                      typed-process,
+                      unix
     default-language: GHC2021
     default-extensions:
       BlockArguments,
