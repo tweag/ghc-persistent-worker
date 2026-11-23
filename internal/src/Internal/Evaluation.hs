@@ -10,7 +10,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT, throwE, withExceptT)
 import Data.Functor ((<&>))
 import Data.Text (Text, pack)
-import GHC (Ghc, getSession, getSessionDynFlags, moduleNameString, setInteractiveDynFlags, setSession)
+import GHC (Ghc, getSession, getSessionDynFlags, moduleNameString, runTcInteractive, setInteractiveDynFlags, setSession)
 import GHC.Driver.DynFlags (wopt_unset)
 import GHC.Driver.Env (
   hscInterp,
@@ -21,26 +21,33 @@ import GHC.Driver.Env (
   runInteractiveHsc,
   )
 import GHC.Driver.Env.Types (HscEnv (..))
+import GHC.Driver.Errors.Types (hoistTcRnMessage)
 import GHC.Driver.Flags (WarningFlag (Opt_WarnUnusedLocalBinds))
-import GHC.Driver.Main (hscParseStmtWithLocation, hscParsedStmt)
+import GHC.Driver.Main (hscParseStmtWithLocation, hscParsedStmt, ioMsgMaybe)
 import GHC.Hs.Extension (GhcPs)
 import GHC.Hs.ImpExp (simpleImportDecl)
+import GHC.Iface.Load (loadSrcInterface)
 import GHC.Runtime.Context (InteractiveImport (..))
 import GHC.Runtime.Eval (exprType, setContext)
 import GHC.Runtime.Interpreter (EvalExpr (..), evalStmt)
 import GHC.Tc.Module (TcRnExprMode (..))
+import GHC.Types.Avail (AvailInfo (..))
+import GHC.Types.Name (nameOccName)
+import GHC.Types.Name.Occurrence (mkVarOcc)
 import GHC.Types.PkgQual (PkgQual (..))
 import GHC.Unit (homeUnitId, moduleUnitId)
 import GHC.Unit.Finder (findImportedModule)
 import GHC.Unit.Finder.Types (FindResult (..))
-import GHC.Unit.Types (moduleName)
+import GHC.Unit.Module.ModIface (mi_exports)
+import GHC.Unit.Types (IsBootInterface (..), moduleName)
+import GHC.Utils.Outputable (text)
 import GHCi.RemoteTypes (ForeignHValue)
 import Internal.Cache.Hpt (loadHomeUnit)
 import Internal.Compat.GHC914 (hscSetModuleGraph, initEvalOptsNoStep, moduleImport)
 import Internal.Evaluation.Result (
   ResultAdapter (..),
   ResultSort,
-  TupleMode,
+  TupleMode (..),
   bindingResult,
   checkExpressionResult,
   classifyResult,
@@ -168,3 +175,39 @@ evaluate env homeUnit target mode expression =
   logTimed env.log "evaluate" do
     runExceptT $ withTargetModule env homeUnit target \ _ ->
       evaluateExpression mode target expression
+
+-- | Check whether a module's interface exports a binding named @main@.
+moduleHasMain :: HscEnv -> ModuleName -> PkgQual -> IO Bool
+moduleHasMain hsc_env modname pkgqual = do
+  iface <-
+    runInteractiveHsc hsc_env $
+    ioMsgMaybe $
+    hoistTcRnMessage $
+    GHC.runTcInteractive hsc_env $
+    loadSrcInterface (text "checking for main") modname NotBoot pkgqual
+  pure (any isMain (mi_exports iface))
+  where
+    isMain = \case
+      Avail n -> nameOccName n == mkVarOcc "main"
+      AvailTC _ _ -> False
+
+-- | Interpret a module's @main@ function.
+--
+-- Meaning of the return values:
+--
+-- - @'Left' error@: Module couldn't be resolved.
+-- - @'Right' 'Nothing'@: Module doesn't export @main@.
+--   This is not an error because a target can address a whole unit, with the intent of running only a single module.
+-- - @'Right' ('Just' (success, result))@: The success and return value of the evaluation.
+--
+-- TODO use sum type for return value
+executeMain :: Env -> OsPath -> ModuleTarget -> Ghc (Either Text (Maybe (Bool, Maybe String)))
+executeMain env homeUnit target =
+  logTimed env.log "executeMain is called" do
+    runExceptT $ withTargetModule env homeUnit target \ hsc_env -> do
+      let pkgqual = ThisPkg (homeUnitId (hsc_home_unit hsc_env))
+      liftIO (moduleHasMain hsc_env (moduleName target.module_) pkgqual) >>= \case
+        True ->
+          Just <$> evaluateExpression TuplePlain target "main"
+        False ->
+          pure Nothing
