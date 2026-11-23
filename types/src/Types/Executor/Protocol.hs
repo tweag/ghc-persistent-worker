@@ -52,9 +52,23 @@ executorErrorReport :: ExecutorError -> EvalReport
 executorErrorReport err =
   evalAborted ("Executor failed: " <> showText err)
 
+-- | What an evaluation wrote to the process-global stdout and stderr handles.
+data Captured =
+  Captured {
+    stdout :: Text,
+    stderr :: Text
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (ToJSON, FromJSON)
+
+emptyCaptured :: Captured
+emptyCaptured =
+  Captured {stdout = "", stderr = ""}
+
 -- | The result of the @Evaluate@ method of the gRPC service @executor@.
 data EvaluationResult =
   EvaluationResult {
+    captured :: Captured,
     -- | Messages the handler sent to the logger.
     logMessages :: [Text],
     report :: EvalReport

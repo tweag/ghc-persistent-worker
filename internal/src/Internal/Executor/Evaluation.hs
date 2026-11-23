@@ -16,6 +16,7 @@ import Types.Executor.Protocol (
   EvaluationResult (..),
   ExecutorError (..),
   ExecutorTask (..),
+  emptyCaptured,
   executorErrorReport,
   )
 import Types.Log (Logger (..), newLog)
@@ -27,7 +28,11 @@ import Types.Text (showText)
 evaluationResult :: [Text] -> Either ExecutorError EvalReport -> IO EvaluationResult
 evaluationResult logMessages result = do
   maxMemory <- maxMemoryUsage
-  pure EvaluationResult {logMessages, report = report {maxMemory}}
+  pure EvaluationResult {
+    captured = emptyCaptured,
+    logMessages,
+    report = report {maxMemory}
+  }
   where
     report = either executorErrorReport id result
 

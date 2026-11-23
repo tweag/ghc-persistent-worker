@@ -14,10 +14,12 @@ import Proto.Executor (Encoded, Executor)
 import qualified Proto.Executor_Fields as Fields
 import System.OsPath.Extra (OsPath)
 import Types.Executor.Protocol (
+  Captured (..),
   EvaluationResult (..),
   ExecutorError (..),
   ExecutorEvent,
   ExecutorRequest,
+  emptyCaptured,
   executorErrorReport,
   )
 import Types.Executor.Transport (ExecutorHandlers (..))
@@ -28,6 +30,7 @@ encoded payload = defMessage & Fields.payload .~ payload
 undecodableRequest :: Text -> EvaluationResult
 undecodableRequest err =
   EvaluationResult {
+    captured = emptyCaptured {stderr = message},
     logMessages = [],
     report = executorErrorReport (InvalidTask message)
   }
