@@ -125,6 +125,8 @@ library
                       Internal.Executors.Process
                       Internal.Executors.Env
                       Internal.Executors.Lifecycle
+                      Internal.Executors.Module
+                      Internal.Executors.Plan
                       Internal.Json
                       Internal.Log
                       Internal.Memory

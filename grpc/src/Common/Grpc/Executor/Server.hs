@@ -32,6 +32,7 @@ undecodableRequest err =
   EvaluationResult {
     captured = emptyCaptured {stderr = message},
     logMessages = [],
+    failure = Just (InvalidTask message),
     report = executorErrorReport (InvalidTask message)
   }
   where

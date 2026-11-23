@@ -7,12 +7,16 @@ import GHC.Generics (Generic)
 import Types.Api (ExecutorStatus, RequestId)
 import Types.Evaluation.Module (ModuleEvaluation)
 import Types.Evaluation.Report (EvalReport, evalAborted)
+import Types.ExecutorPlan (PlanRequest)
 import Types.Text (showText)
 
 -- | What an executor is asked to do.
 data ExecutorTask =
   -- | Evaluate a module.
   EvaluateModule ModuleEvaluation
+  |
+  -- | Link the parent's bytecode plan in an interface-free session and run the entry (GBC only).
+  EvaluatePlan PlanRequest
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
@@ -79,6 +83,8 @@ data EvaluationResult =
     captured :: Captured,
     -- | Messages the handler sent to the logger.
     logMessages :: [Text],
+    -- | Why the executor couldn't start the task, if that is the case. The report describes it as well.
+    failure :: Maybe ExecutorError,
     report :: EvalReport
   }
   deriving stock (Show, Generic)
@@ -91,9 +97,13 @@ data ExecutorsError =
   |
   -- | The child's answer could not be decoded.
   Undecodable Text
+  |
+  -- | The plan couldn't be computed, e.g. because a module has no bytecode. Nothing was sent.
+  PlanUnavailable Text
   deriving stock (Eq, Show)
 
 displayExecutorsError :: ExecutorsError -> Text
 displayExecutorsError = \case
   Unreachable err -> "Executor unreachable: " <> err
   Undecodable err -> "Could not decode the child's result: " <> err
+  PlanUnavailable err -> "No bytecode plan: " <> err

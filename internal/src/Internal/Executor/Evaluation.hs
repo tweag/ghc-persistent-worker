@@ -31,6 +31,7 @@ evaluationResult logMessages result = do
   pure EvaluationResult {
     captured = emptyCaptured,
     logMessages,
+    failure = either Just (const Nothing) result,
     report = report {maxMemory}
   }
   where
@@ -75,3 +76,4 @@ evaluateModule state task = do
 evaluateTask :: MVar WorkerState -> ExecutorTask -> IO EvaluationResult
 evaluateTask state = \case
   EvaluateModule task -> evaluateModule state task
+  EvaluatePlan _ -> executorError (Unsupported "Evaluating a bytecode plan requires the plan session")
