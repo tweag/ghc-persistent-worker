@@ -44,6 +44,14 @@ data ExecutorError =
   |
   -- | The executor doesn't implement this kind of task.
   Unsupported Text
+  |
+  -- | The executor could not decode or link the bytecode of a 'PlanRequest'.
+  -- Its loaded state is unknown afterwards, so the parent forgets what it recorded as loaded.
+  LoadFailed Text
+  |
+  -- | The executor's plan session was started with GHC options different from the request's. Nothing was linked,
+  -- but the executor can't serve the request, so the parent respawns it.
+  OptionsMismatch Text
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
