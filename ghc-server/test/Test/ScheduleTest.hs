@@ -53,7 +53,8 @@ mkCachedModule source mods pkgs =
     source = toOsPath source,
     modules = map jfs mods,
     packages = pkgs,
-    flags = []
+    flags = [],
+    units = []
   }
 
 mkCachedUnit :: [(String, CachedModule)] -> CachedUnit
