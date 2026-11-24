@@ -131,6 +131,7 @@ library
                       Internal.State
                       Internal.State.ExtraLibs
                       Internal.State.Linkables
+                      Internal.State.Linkables.Import
                       Internal.State.Make
                       Internal.State.Stats
                       Internal.State.UnitIndex
