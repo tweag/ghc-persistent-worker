@@ -6,6 +6,7 @@ module Internal.Compat.Gbc where
 import Control.Monad.IO.Class (MonadIO)
 import Data.Time (UTCTime, getCurrentTime)
 import GHC (ModLocation (..))
+import GHC.ByteCode.Types (CompiledByteCode (..))
 import GHC.Driver.DynFlags (DynFlags (..))
 import GHC.Driver.Env (HscEnv (..))
 import GHC.Driver.Errors.Types (GhcMessage)
@@ -28,6 +29,7 @@ import Types.Compat.Gbc (HomeByteCode)
 
 #if defined(GBC)
 
+import qualified GHC.Data.Strict as Strict
 import GHC.ByteCode.Serialize (readBinByteCode)
 import GHC.Driver.Main (initWholeCoreBindings)
 import GHC.Linker.Types (BytecodeLoaderState (..), BytecodeState (..), LinkableWith (..), LinkerEnv (..))
@@ -41,7 +43,7 @@ import GHC.Unit.Types (GenModule (..), interactiveUnit)
 
 #else
 
-import GHC.ByteCode.Types (CompiledByteCode (..), unlinkedBCOName)
+import GHC.ByteCode.Types (unlinkedBCOName)
 import GHC.Data.FlatBag (elemsFlatBag)
 import GHC.Linker.Types (Linkable (..), LinkablePart (..), linkableBCOs)
 import GHC.Runtime.Interpreter (loadDLL)
@@ -55,6 +57,15 @@ import GHC.Driver.Main (compileWholeCoreBindings)
 import GHC.Driver.Main (initWholeCoreBindings)
 
 #endif
+
+#endif
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+
+import Data.ByteString (ByteString)
+import GHC.ByteCode.Types (UnlinkedBCO)
+import GHC.Data.FlatBag (FlatBag)
+import qualified GHCi.Message as GHCi
 
 #endif
 
@@ -115,6 +126,16 @@ loadedModuleBcoNames :: LoaderState -> [(Module, [Name])]
 -- | Load a shared library into the interpreter.
 loadSharedLibrary :: Interp -> FilePath -> IO (Either String ())
 
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+
+-- | Whether the bytecode carries HPC info, which only GHCs with bytecode artifacts record.
+hasHpcInfo :: CompiledByteCode -> Bool
+
+-- | Assemble bytecode without breakpoints, static pointer table entries and HPC info.
+mkCompiledByteCode :: FlatBag UnlinkedBCO -> [(Name, GHCi.ConInfoTable)] -> [(Name, ByteString)] -> CompiledByteCode
+
+#endif
+
 #if defined(GBC)
 
 throwErrorsFor dflags = throwErrors (initSourceErrorContext dflags)
@@ -151,6 +172,14 @@ loadedModuleBcoNames LoaderState {bcos_loaded, bco_loader_state} =
     closures = fst <$> nonDetNameEnvElts bco_loader_state.homePackage_loaded.bco_linker_env.closure_env
 
 loadSharedLibrary interp so_file = fmap (const ()) <$> loadDLLs interp [so_file]
+
+hasHpcInfo cbc =
+  case cbc.bc_hpc_info of
+    Strict.Just _ -> True
+    Strict.Nothing -> False
+
+mkCompiledByteCode bc_bcos bc_itbls bc_strs =
+  CompiledByteCode {bc_bcos, bc_itbls, bc_strs, bc_breaks = Nothing, bc_spt_entries = [], bc_hpc_info = Strict.Nothing}
 
 #else
 
@@ -201,6 +230,15 @@ loadWholeCoreBindings hsc_env _iface details (Linkable utc_time this_mod uls) =
 
 loadWholeCoreBindings :: HscEnv -> ModIface -> ModDetails -> Linkable -> IO Linkable
 loadWholeCoreBindings = initWholeCoreBindings
+
+#endif
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+
+hasHpcInfo _ = False
+
+mkCompiledByteCode bc_bcos bc_itbls bc_strs =
+  CompiledByteCode {bc_bcos, bc_itbls, bc_strs, bc_breaks = Nothing, bc_spt_entries = []}
 
 #endif
 
