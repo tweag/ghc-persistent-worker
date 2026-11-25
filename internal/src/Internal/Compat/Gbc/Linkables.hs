@@ -67,7 +67,8 @@ resolveHomeLinkDeps ::
 
 type ResolvedLinkDeps = ([LinkableUsage], [Module], [UnitId], UniqDSet UnitId)
 
-findExactModuleIn = undefined
+findExactModuleIn hsc_env _ module_ =
+  findExactModule hsc_env module_ NotBoot
 
 resolveHomeLinkDeps = undefined
 
