@@ -49,7 +49,7 @@ import Internal.State.UnitIndex.Update (Provider (..), Providers, unitOverrides,
 import Prelude hiding ((<>))
 import System.OsPath.Extra (OsPath)
 
-#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0) && !defined(GBC)
 
 import System.OsPath.Extra (encodeUtf)
 
@@ -186,7 +186,7 @@ readDatabasesShared ref logger _ cfg =
         else do
           db <- readUnitDatabase logger cfg path
           pure (z, db)
-#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0) && !defined(GBC)
     confs' <- traverse encodeUtf confs
     (newDatabases, dbs) <- mapAccumM loadDb state.databases confs'
 #else
