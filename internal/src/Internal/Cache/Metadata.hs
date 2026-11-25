@@ -16,8 +16,8 @@ import Data.ByteString (ByteString)
 import Data.Coerce (coerce)
 import Data.Foldable (fold, traverse_)
 import Data.Functor ((<&>))
-import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
+import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import qualified Data.Set as Set
@@ -28,12 +28,11 @@ import Data.Traversable (for)
 import Data.Tuple (swap)
 import qualified GHC as GHC
 import GHC (DynFlags (..), IsBootInterface (..), ModuleName)
+import GHC.Driver.Config.Finder (initFinderOpts)
 import GHC.Driver.Env (HscEnv (..), hscSetActiveUnitId)
 import GHC.Driver.Errors.Types (DriverMessages, GhcMessage (..))
 import GHC.Driver.Make (ModNodeKeyWithUid (..), summariseFile)
 import GHC.Driver.Session (updatePlatformConstants)
-import GHC.Driver.Config.Finder (initFinderOpts)
-import GHC.Types.SourceError (throwErrors)
 import GHC.Types.SourceFile (HscSource (HsSrcFile))
 import GHC.Unit (GenWithIsBoot (..), HomeUnit, UnitDatabase, UnitId (..), UnitState)
 import GHC.Unit.Env (HomeUnitEnv (..), UnitEnv (..), updateHug)
@@ -47,15 +46,14 @@ import Internal.Compat.GHC914 (externalUnitEdges, externalUnitNodes, moduleNodeE
 import Internal.Compat.UnitIndex (initUnits)
 import Internal.DynFlags (buckLocation, parseFlags, setupPath)
 import Internal.DynFlags.Parse (parseDynFlags)
-import Internal.Error (eitherMessages, unknownErrors)
+import Internal.Error (eitherMessagesIO, unknownErrors)
 import Internal.Log (logDebugD, logTimed, logTimedD)
 import Internal.State (updateMakeState)
 import Internal.State.ExtraLibs (recordExtraLibs, stripLibraryInputs)
 import qualified Internal.State.Make as Make
 import Internal.State.Make (insertUnitEnv, rebuildModuleGraph, storeFixedNodeFlags, storeModuleGraphNodes)
 import System.Directory.OsPath (doesFileExist)
-import System.OsPath.Extra (OsPath, fromOsPath)
-import System.OsPath.Extra (splitExtension)
+import System.OsPath.Extra (OsPath, fromOsPath, splitExtension)
 import Types.BuckArgs (CachedBuckArgs (..), parseCachedBuckArgs)
 import Types.CachedDeps (
   CachedBuildPlan (..),
@@ -69,7 +67,6 @@ import Types.FeatureFlags (Feature (..))
 import Types.Log (Logger (..))
 import Types.Settings (Settings (..), featureOn)
 import Types.State (WorkerState (..))
-import Types.State.Make (LibLoadState (..), MakeState (..))
 
 -- | Add a fresh 'HomeUnitEnv' to the home unit graph using the supplied unit state and dependencies.
 insertHomeUnit ::
@@ -206,7 +203,7 @@ loadCachedModule
         False -> pure Nothing
         True -> do
           summResult <- summariseFile hsc_env (DefiniteHomeUnit unit Nothing) mempty (fromOsPath src) Nothing Nothing
-          summary <- eitherMessages GhcDriverMessage summResult
+          summary <- eitherMessagesIO hsc_env GhcDriverMessage summResult
           -- Apply per-module GHC flags.
           (dflags', _, _) <- GHC.parseDynamicFlags
               hsc_env.hsc_logger
@@ -255,7 +252,7 @@ readParseGHCArgs parseFast hsc_env0 dflags0 args_file
     args <- BS.readFile (fromOsPath args_file)
     -- TODO: for correctness, we may need to ensure there are no positional args left
     -- by ensureNoPositionalArgs, but this needs to be adjusted with client implementation.
-    either (throwErrors . fmap GhcDriverMessage) pure (fst <$> parseDynFlags dflags0 args)
+    eitherMessagesIO hsc_env0 GhcDriverMessage (fst <$> parseDynFlags dflags0 args)
   | otherwise = do
     args <- readFile (fromOsPath args_file)
     (dflags1, _, _, _) <- parseFlags dflags0 hsc_env0.hsc_logger (buckLocation <$> lines args)
