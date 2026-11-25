@@ -66,7 +66,7 @@ evictBcoCache :: HscEnv -> Int -> MakeState -> IO MakeState
 evictBcoCache hsc_env limit make = do
   unless (null evicted) do
     traverse_ (dropFromHpt make.hug . fst) evicted
-    unloadModules (hscInterp hsc_env) hsc_env (fst <$> evicted) (linkable . snd <$> kept)
+    unloadModules (hscInterp hsc_env) hsc_env (fst <$> evicted)
   pure make {bcoCache = Map.fromList kept}
   where
     (kept, evicted) = splitEvictions limit sorted
