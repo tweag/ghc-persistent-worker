@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE BlockArguments #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 
 -- | Tests for 'Internal.Compile.NeededIface'.
@@ -49,7 +50,7 @@ import GHC.Unit (Module, UnitId, moduleName, moduleUnitId)
 import GHC.Unit.Module.ModIface (ModIface, mi_module)
 import GHC.Utils.Outputable (ppr, showSDocUnsafe)
 import qualified GHC.Paths
-import Internal.Compile.NeededIface (LoadIface, NeededReason, neededFiles, neededMods)
+import Internal.Compile.NeededIface (LoadIface, NeededReason (..), neededFiles, neededMods)
 import Language.Haskell.Syntax.Module.Name (moduleNameString)
 import System.Directory (
   copyFile,
@@ -91,6 +92,8 @@ data Fixture = Fixture
     fxExpected :: Set String
   , -- | Files that must appear in 'neededFiles' (case 2).
     fxRequiredFiles :: [FilePath]
+  , -- | @(module, reason tag)@ that the prediction must attach (see 'reasonTag').
+    fxExpectedReasons :: [(String, String)]
   , -- | Justification when the prediction is known to be incomplete.
     fxExpectedFailure :: Maybe String
   }
@@ -129,6 +132,11 @@ runFixtureTest fixt = withSystemTempDirectory "needed-iface" \dir -> do
     assertBool
       ("expected file " ++ file ++ " in " ++ show files)
       (file `elem` map takeFileName files)
+  forM_ (fixt.fxExpectedReasons) \(modName, tag) ->
+    let reasons = reasonsForName mods modName
+     in assertBool
+          ("expected reason " ++ tag ++ " for " ++ modName ++ ", got " ++ show reasons)
+          (tag `elem` map reasonTag reasons)
 
 -- | The design's oracle: for every candidate @D@, remove @D.hi@ and @M.hi@ and
 -- try to rebuild @M@. Failure means @D@ was needed.
@@ -164,6 +172,30 @@ homeModules root mods =
 
 renderName :: ModuleName -> String
 renderName = showSDocUnsafe . ppr
+
+-- | All reasons attached to a module, matched by module name (fixtures are
+-- single-unit, so the unit is ignored).
+reasonsForName :: Map (UnitId, ModuleName) [NeededReason] -> String -> [NeededReason]
+reasonsForName mods name =
+  concat
+    [ rs
+    | ((_, mn), rs) <- Map.toList mods
+    , renderName mn == name
+    ]
+
+-- | Stable tag for a reason, so fixtures can name the constructor they expect.
+reasonTag :: NeededReason -> String
+reasonTag = \case
+  UsedByUsages -> "UsedByUsages"
+  MentionedInType d -> "MentionedInType:" ++ d
+  InstanceInScope c -> "InstanceInScope:" ++ c
+  MentionedInExports -> "MentionedInExports"
+  OrphanInstanceOfClass c -> "OrphanInstanceOfClass:" ++ c
+  OrphanModule -> "OrphanModule"
+  FamilyInstanceForFamily f -> "FamilyInstanceForFamily:" ++ f
+  FamilyInstanceModule -> "FamilyInstanceModule"
+  RuleMentionsUsedDefinition r -> "RuleMentionsUsedDefinition:" ++ r
+  MentionedInUnfolding d -> "MentionedInUnfolding:" ++ d
 
 writeSources :: FilePath -> [(String, String)] -> [(FilePath, String)] -> IO ()
 writeSources dir sources files = do
@@ -259,6 +291,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("B", "UsedByUsages")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 2: addDependentFile records a file, exposed through neededFiles.
@@ -282,6 +315,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.empty
       , fxRequiredFiles = ["data.txt"]
+      , fxExpectedReasons = []
       , fxExpectedFailure = Nothing
       }
   , -- Case 3: A is used only in a type.
@@ -310,6 +344,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("A", "MentionedInType:f")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 3/4: T2 is needed only because a *needed entity's* signature names
@@ -361,6 +396,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "Mid", "T2"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("T2", "MentionedInType:mk")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses a value whose type mentions the class; the instance that
@@ -408,6 +444,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B", "C", "T2"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("T2", "InstanceInScope:C")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses @cval@ (class C, from @C@), so the class is mentioned by
@@ -466,9 +503,11 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "E", "Mid"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("D", "OrphanModule")]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 5: B re-exports a definition from A.
+  , -- Case 5: M itself re-exports a definition from A, so A is named by M's
+    -- @mi_exports@.
     Fixture
       { fxName = "[case 5] re-exported module is needed"
       , fxSources =
@@ -481,27 +520,19 @@ fixtures =
                 ]
             )
           ,
-            ( "B"
-            , unlines
-                [ "module B (module A) where"
-                , "import A"
-                ]
-            )
-          ,
             ( "M"
             , unlines
-                [ "module M where"
-                , "import B"
-                , "mval :: Int"
-                , "mval = aval"
+                [ "module M (module A) where"
+                , "import A"
                 ]
             )
           ]
       , fxFiles = []
-      , fxOrder = ["A", "B", "M"]
+      , fxOrder = ["A", "M"]
       , fxFlags = []
-      , fxExpected = Set.fromList ["A", "B"]
+      , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("A", "MentionedInExports")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 6: M *defines* an instance of C; D, reachable only transitively,
@@ -560,6 +591,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "Mid"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("D", "OrphanInstanceOfClass:C")]
       , fxExpectedFailure = Nothing
       }
   , -- Boundary (not a case): M defines an instance of C and D (reachable only
@@ -615,6 +647,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "Mid"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = []
       , fxExpectedFailure = Nothing
       }
   , -- Case 7: family instance in D for a family M also instantiates.
@@ -672,6 +705,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["D", "F", "Mid", "T"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("D", "FamilyInstanceForFamily:F"), ("D", "FamilyInstanceModule")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 8: orphan rule in D whose left-hand side mentions f from A.
@@ -719,6 +753,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A", "D", "Mid"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("D", "RuleMentionsUsedDefinition:df")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 9: D is reachable only through the unfolding of M's g (which
@@ -761,6 +796,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A", "D"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = [("D", "MentionedInUnfolding:g")]
       , fxExpectedFailure = Nothing
       }
   , -- Case 1 limitation: with -fno-write-if-self-recomp there are no usages,
@@ -794,6 +830,7 @@ fixtures =
       , fxFlags = ["-fno-write-if-self-recomp"]
       , fxExpected = Set.fromList ["B"]
       , fxRequiredFiles = []
+      , fxExpectedReasons = []
       , fxExpectedFailure = Just "mi_usages is not written, so case 1 is unavailable"
       }
   ]
