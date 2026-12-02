@@ -1,4 +1,4 @@
-load("@buck2-haskell//:defs.bzl", "haskell_library")
+load("@buck2-haskell//:defs.bzl", "haskell_library", "haskell_test")
 load("//haskell:defs.bzl", "default_language", "default_extensions")
 load("//haskell:flags.bzl", "cpp_flags_when")
 
@@ -55,6 +55,45 @@ haskell_library(
         "//haskell:time",
         "//haskell:transformers",
         "//types:buck-worker-types",
+    ],
+    visibility = ["PUBLIC"],
+    allow_worker = False,
+)
+
+# The needed-interface prediction tests.
+#
+# `haskell_test` builds the binary and runs it directly, so no shell wrapper is
+# needed: the test creates its own temporary directories (withSystemTempDirectory)
+# and its output is plain ASCII, so it does not depend on TMPDIR/TMP/TEMP or on
+# a UTF-8 locale being set by the harness. The binary shells out to the toolchain
+# GHC for the oracle, hence the ghc-paths and process deps.
+haskell_test(
+    name = "buck-worker-internal-test",
+    src_main = "test/Main.hs",
+    srcs = glob(["test/**/*.hs"]),
+    compiler_flags =
+        ["-X" + default_language] +
+        ["-X" + ext for ext in [default_language] + default_extensions + other_extensions] +
+        other_ghc_options +
+        select_map(flags, lambda fs: cpp_flags_when("mwb" in fs, ["MWB", "DOWNSWEEP_CACHE", "UNIT_INDEX", "LINKABLES"])) +
+        select_map(flags, lambda fs: cpp_flags_when("downsweep-cache" in fs, ["DOWNSWEEP_CACHE"])) +
+        select_map(flags, lambda fs: cpp_flags_when("unit-index" in fs, ["UNIT_INDEX"])) +
+        select_map(flags, lambda fs: cpp_flags_when("linkables" in fs, ["LINKABLES"])) +
+        select_map(flags, lambda fs: cpp_flags_when("debug" in fs, ["__DEBUG__"])),
+    linker_flags = ["-threaded", "-rtsopts", "\"-with-rtsopts=-N\""],
+    strip_prefix = ["test"],
+    deps = [
+        "//haskell:base",
+        "//haskell:containers",
+        "//haskell:directory",
+        "//haskell:filepath",
+        "//haskell:ghc",
+        "//haskell:ghc-paths",
+        "//haskell:process",
+        "//haskell:tasty",
+        "//haskell:tasty-hunit",
+        "//haskell:temporary",
+        ":buck-worker-internal",
     ],
     visibility = ["PUBLIC"],
     allow_worker = False,
