@@ -5,11 +5,26 @@
 -- | Predict which interface files are needed to recompile a module @M@ from
 -- @M@'s 'ModIface'.
 --
--- This follows the design in @DESIGN_min_iface.md@. It has two layers:
---
---   1. a /closure/ over module references, which decides the module set;
---   2. a /reason/ attribution, which explains every module in that set with the
---      case of the requirement that pulled it in.
+-- The interface file of a module D is considered needed by a compilation of M
+-- if:
+-- * case 1: D is mentioned in the usages of the interface file (not merely
+--   imported), or
+-- * case 2: D's object file is mentioned with addDependentFile in the usages of
+--   the interface file, or
+-- * case 3: D is mentioned in the types of entities that are needed, those
+--   types become needed entities too, or
+-- * case 4: D is mentioned in the instances in scope of any class mentioned by
+--   the types or the contexts of needed entities, the head and context of these
+--   instances become needed entities too, or
+-- * case 5: D is mentioned in the exports of the interface file, or
+-- * case 6: the module D defines an orphan class instance or type family
+--   instance or a RULES pragma, and M imports D transitively (perhaps this case
+--   can be eliminated, but GHC loads eagerly interface files with orphan
+--   instances and type families), or
+-- * case 7: the module D defines a rules pragma that mentions in the left-hand
+--   side a definition in the usages of M, or
+-- * case 8: a definition from module D is mentioned in the unfolding of a
+--   definition in M.
 --
 -- The module set is computed from the references recorded directly in @M@'s
 -- interface plus the interfaces of every module so reached (via 'LoadIface'):
@@ -20,31 +35,24 @@
 --   * case 4 (instances)     — @mi_insts@ classes and head tycons
 --   * case 5 (exports)       — @mi_exports@
 --   * case 6 (orphan insts)  — @dep_orphs@
---   * case 7 (family insts)  — @dep_finsts@
---   * case 8 (orphan rules)  — @dep_orphs@, cross-referenced against the rules
---   * case 9 (unfoldings)    — 'freeNamesIfDecl' restricted to unfoldings
---
--- Cases 6 and 7 use the transitive closures @dep_orphs@/@dep_finsts@, which
--- GHC loads eagerly; those closures are slightly wider than the requirement's
--- wording, so a module in them that does not match the precise condition is
--- still reported, with the generic @OrphanModule@/@FamilyInstanceModule@ reason.
+--   * case 7 (orphan rules)  — @dep_orphs@, cross-referenced against the rules
+--   * case 8 (unfoldings)    — 'freeNamesIfDecl' restricted to unfoldings
 --
 -- Known limitation: object files (case 2) are recorded as paths, not modules,
 -- so they are reported by 'neededFiles' and cannot appear in the module-keyed
 -- reason map.
+--
 module Internal.Compile.NeededIface
   ( NeededReason (..)
   , LoadIface
-  , NeedResult (..)
   , neededMods
-  , neededModuleList
   , neededFiles
-  , neededModsWithReasons
   ) where
 
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (maybeToList)
 import qualified Data.Set as Set
 import Data.Set (Set)
 import GHC (ModuleName)
@@ -68,7 +76,7 @@ import GHC.Types.Name (Name, nameModule_maybe, nameOccName)
 import GHC.Types.Name.Occurrence (OccName, occNameString)
 import GHC.Types.Name.Set (minusNameSet, nameSetElemsStable)
 import GHC.Unit (Definite (..), GenUnit (..), Module, UnitId, mkModule, moduleName, moduleUnitId)
-import GHC.Unit.Module.Deps (Usage (..), dep_finsts, dep_orphs)
+import GHC.Unit.Module.Deps (Usage (..), dep_orphs)
 import GHC.Unit.Module.ModIface (
   ModIface,
   mi_decls,
@@ -101,40 +109,15 @@ data NeededReason
     InstanceInScope String
   | -- | case 5: mentioned in the exports
     MentionedInExports
-  | -- | case 6: orphan instance of a class @M@ also instantiates
-    OrphanInstanceOfClass String
-  | -- | case 6/8 fallback: module is in @dep_orphs@ and loaded eagerly
+  | -- | case 6 fallback: module is in @dep_orphs@ and loaded eagerly
     OrphanModule
-  | -- | case 7: family instance for a family @M@ also instantiates
-    FamilyInstanceForFamily String
-  | -- | case 7 fallback: module is in @dep_finsts@
-    FamilyInstanceModule
-  | -- | case 8: orphan rule whose LHS mentions a used definition
+  | -- | case 7: orphan rule whose LHS mentions a used definition
     RuleMentionsUsedDefinition String
-  | -- | case 9: mentioned in a declaration's unfolding
+  | -- | case 8: mentioned in a declaration's unfolding
     MentionedInUnfolding String
   deriving stock (Eq, Ord, Show)
 
--- | The full prediction, keeping module references and file references apart
--- because an object file cannot be represented as a module.
-data NeedResult = NeedResult
-  { nrModules :: Map (UnitId, ModuleName) [NeededReason]
-  , nrFiles :: [FilePath]
-  }
-  deriving stock (Eq)
-
 type Key = (UnitId, ModuleName)
-
--- | Whether a reference's interface should have its declarations walked.
-data Walk
-  = -- | Read the interface and follow its declaration types/unfoldings and
-    -- instances (cases 3, 4 and 9).
-    Expand
-  | -- | Read the interface only to attribute a precise reason; do not follow
-    -- its declarations. Used for @dep_orphs@/@dep_finsts@, whose head types
-    -- GHC does not force.
-    Inspect
-  deriving stock (Eq)
 
 usagesOf :: ModIface -> [Usage]
 #if __GLASGOW_HASKELL__ >= 914
@@ -161,10 +144,6 @@ keyOfModule m = (moduleUnitId m, moduleName m)
 mkHomeModule :: UnitId -> ModuleName -> Module
 mkHomeModule uid name = mkModule (RealUnit (Definite uid)) name
 
-maybeToList :: Maybe a -> [a]
-maybeToList Nothing = []
-maybeToList (Just a) = [a]
-
 -- ---------------------------------------------------------------------------
 -- Case 2: object files
 -- ---------------------------------------------------------------------------
@@ -177,17 +156,13 @@ neededFiles iface =
   , UsageFile { usg_file_path = path } <- [usage]
   ]
 
--- ---------------------------------------------------------------------------
--- Phase 1: the module set
--- ---------------------------------------------------------------------------
-
 -- | References recorded directly in @iface@'s own interface fields.
-selfRefs :: ModIface -> [(Module, NeededReason, Walk)]
+selfRefs :: ModIface -> [(Module, NeededReason)]
 selfRefs iface =
-  usageRefs ++ exportRefs ++ orphanRefs ++ finstRefs ++ declRefs iface ++ instRefs iface
+  usageRefs ++ exportRefs ++ orphanRefs ++ declRefs iface ++ instRefs iface
   where
     usageRefs =
-      [ (m, UsedByUsages, Expand)
+      [ (m, UsedByUsages)
       | usage <- usagesOf iface
       , m <- usageModule usage
       ]
@@ -201,27 +176,28 @@ selfRefs iface =
       UsageFile {} -> []
 
     exportRefs =
-      [ (m, MentionedInExports, Expand)
+      [ (m, MentionedInExports)
       | avail <- mi_exports iface
       , name <- availNames avail
       , m <- maybeToList (nameModule_maybe name)
       ]
 
-    orphanRefs = [(m, OrphanModule, Inspect) | m <- dep_orphs (mi_deps iface)]
-    finstRefs = [(m, FamilyInstanceModule, Inspect) | m <- dep_finsts (mi_deps iface)]
-
--- | References from a loaded interface: declaration types/unfoldings (cases 3
--- and 9) and instance classes/heads (case 4).
-closureRefs :: ModIface -> [(Module, NeededReason, Walk)]
-closureRefs iface = declRefs iface ++ instRefs iface
+    orphanRefs = [(m, OrphanModule) | m <- dep_orphs (mi_deps iface)]
 
 -- | Modules mentioned in the declarations' types and, separately, unfoldings.
 --
 -- The two are separated by re-running 'freeNamesIfDecl' with the unfolding
 -- items removed: the difference is exactly the names contributed by unfoldings.
-declRefs :: ModIface -> [(Module, NeededReason, Walk)]
+--
+-- References to the interface's own module are dropped: a module never needs
+-- itself. Without this, every module's generated @$trModule@ \/ @$trModule1@
+-- \/ ... bindings (the @Typeable@ representation) show up as unfolding reasons
+-- for the module itself, because those bindings are mutually recursive.
+declRefs :: ModIface -> [(Module, NeededReason)]
 declRefs iface = concatMap refsFor (declsOf iface)
   where
+    owner = keyOfModule (mi_module iface)
+
     refsFor decl =
       let label = declLabel decl
           allNames = freeNamesIfDecl decl
@@ -230,15 +206,17 @@ declRefs iface = concatMap refsFor (declsOf iface)
       in typeRefs label nonUnfoldNames ++ unfoldRefs label unfoldNames
 
     typeRefs label names =
-      [ (m, MentionedInType label, Expand)
+      [ (m, MentionedInType label)
       | name <- nameSetElemsStable names
-      , m <- maybeToList (nameModule_maybe name)
+      , Just m <- [nameModule_maybe name]
+      , keyOfModule m /= owner
       ]
 
     unfoldRefs label names =
-      [ (m, MentionedInUnfolding label, Expand)
+      [ (m, MentionedInUnfolding label)
       | name <- nameSetElemsStable names
-      , m <- maybeToList (nameModule_maybe name)
+      , Just m <- [nameModule_maybe name]
+      , keyOfModule m /= owner
       ]
 
 declLabel :: IfaceDecl -> String
@@ -259,9 +237,9 @@ isUnfoldItem _ = False
 --
 -- The instance context is not stored in 'IfaceClsInst'; it lives on the dfun
 -- declaration, which 'declRefs' already scans.
-instRefs :: ModIface -> [(Module, NeededReason, Walk)]
+instRefs :: ModIface -> [(Module, NeededReason)]
 instRefs iface =
-  [ (m, InstanceInScope (occNameString (nameOccName (ifInstCls inst))), Expand)
+  [ (m, InstanceInScope (occNameString (nameOccName (ifInstCls inst))))
   | inst <- mi_insts iface
   , name <- ifInstCls inst : ifDFun inst : tyConNames inst
   , m <- maybeToList (nameModule_maybe name)
@@ -271,10 +249,6 @@ instRefs iface =
       [ ifaceTyConName tc
       | Just tc <- ifInstTys inst
       ]
-
--- ---------------------------------------------------------------------------
--- Phase 2: reason attribution
--- ---------------------------------------------------------------------------
 
 -- | What @M@ contributes to the /precise/ reasons of an orphan or
 -- family-instance module.
@@ -305,33 +279,13 @@ rootInfo iface =
 -- supports. The generic fallback reason is kept: the module is still loaded
 -- eagerly as an orphan/family-instance module even when it does not match the
 -- narrower condition.
-refineReason :: RootInfo -> ModIface -> [NeededReason] -> [NeededReason]
-refineReason info iface existing =
-  nub (precise ++ existing)
+neededByRules :: RootInfo -> ModIface -> [NeededReason]
+neededByRules info iface =
+    [ RuleMentionsUsedDefinition (unpackFS (ifRuleName rule))
+    | rule <- mi_rules iface
+    , mentionsUsedDefinition rule
+    ]
   where
-    precise = orphanInstances ++ familyInstances ++ orphanRules
-
-    orphanInstances =
-      [ OrphanInstanceOfClass (occNameString (nameOccName cls))
-      | inst <- mi_insts iface
-      , isOrphan (ifInstOrph inst)
-      , let cls = ifInstCls inst
-      , cls `Set.member` info.rootClasses
-      ]
-
-    familyInstances =
-      [ FamilyInstanceForFamily (occNameString (nameOccName fam))
-      | fi <- mi_fam_insts iface
-      , let fam = ifFamInstFam fi
-      , fam `Set.member` info.rootFamilies
-      ]
-
-    orphanRules =
-      [ RuleMentionsUsedDefinition (unpackFS (ifRuleName rule))
-      | rule <- mi_rules iface
-      , mentionsUsedDefinition rule
-      ]
-
     mentionsUsedDefinition rule =
       any isUsed (nameSetElemsStable (freeNamesIfRule rule))
 
@@ -351,28 +305,54 @@ neededMods load root = go Map.empty Map.empty Set.empty (selfRefs root)
     rootKey = keyOfModule (mi_module root)
     info = rootInfo root
 
+    -- @go acc cache expanded refs@ computes the needed modules and reasons
+    --
+    -- * @acc@ reasons encountered so far
+    -- * @cache@ loaded interfaces so far
+    -- * @expanded@ modules whose references have been expanded
+    -- * @refs@ references to analyse next
+    --
     go acc _ _ [] = pure acc
-    go acc cache expanded ((m, reason, walk) : rest)
+    go acc cache expanded ((m, reason) : rest)
       | key == rootKey = go acc cache expanded rest
       | otherwise = do
           (cache', mIface) <- getIface load cache key m
           case mIface of
-            Nothing -> go (insertReason key reason acc) cache' expanded rest
+            Nothing ->
+              go
+                (insertReasons key [reason] acc)
+                cache'
+                expanded
+                rest
             Just iface -> do
-              let accWithReason = insertReason key reason acc
-              case walk of
-                Inspect -> do
-                  let accRefined =
-                        Map.insert key (refineReason info iface (reasonsFor key accWithReason)) accWithReason
-                  go accRefined cache' expanded rest
-                Expand
-                  | key `Set.member` expanded -> go accWithReason cache' expanded rest
+              case reason of
+                -- rules only show up in modules that are listed in dep_orphs
+                OrphanModule ->
+                  go
+                    (insertReasons key (reason : neededByRules info iface) acc)
+                    cache'
+                    expanded
+                    rest
+                _
+                  | key `Set.member` expanded ->
+                      go
+                        (insertReasons key [reason] acc)
+                        cache'
+                        expanded
+                        rest
                   | otherwise -> do
-                      go accWithReason cache' (Set.insert key expanded) (closureRefs iface ++ rest)
+                      go
+                        (insertReasons key [reason] acc)
+                        cache'
+                        (Set.insert key expanded)
+                        -- References from a loaded interface: declaration
+                        -- types/unfoldings (cases 3 and 8) and instance
+                        -- classes/heads (case 4).
+                        (declRefs iface ++ instRefs iface ++ rest)
       where
         key = keyOfModule m
 
-    reasonsFor key acc = Map.findWithDefault [] key acc
+        reasonsFor key acc = Map.findWithDefault [] key acc
 
 getIface :: LoadIface -> Map Key (Maybe ModIface) -> Key -> Module -> IO (Map Key (Maybe ModIface), Maybe ModIface)
 getIface load cache key m =
@@ -382,15 +362,7 @@ getIface load cache key m =
       iface <- load m
       pure (Map.insert key iface cache, iface)
 
-insertReason :: Key -> NeededReason -> Map Key [NeededReason] -> Map Key [NeededReason]
-insertReason key reason = Map.insertWith (\new old -> nub (new ++ old)) key [reason]
-
--- | The first goal of the requirement: the needed modules as a deduplicated
--- list of @(UnitId, ModuleName)@.
-neededModuleList :: LoadIface -> ModIface -> IO [(UnitId, ModuleName)]
-neededModuleList load iface = Map.keys <$> neededMods load iface
-
-neededModsWithReasons :: LoadIface -> ModIface -> IO NeedResult
-neededModsWithReasons load iface = do
-  mods <- neededMods load iface
-  pure NeedResult { nrModules = mods, nrFiles = neededFiles iface }
+insertReasons
+  :: Key -> [NeededReason] -> Map Key [NeededReason] -> Map Key [NeededReason]
+insertReasons key reasons =
+    Map.insertWith (\new old -> nub (new ++ old)) key reasons

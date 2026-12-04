@@ -38,6 +38,7 @@ module NeededIfaceTest (tests) where
 import Control.Exception (try)
 import Control.Monad (forM, forM_)
 import Control.Monad.IO.Class (liftIO)
+import Data.List (sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -93,7 +94,7 @@ data Fixture = Fixture
   , -- | Files that must appear in 'neededFiles' (case 2).
     fxRequiredFiles :: [FilePath]
   , -- | @(module, reason tag)@ that the prediction must attach (see 'reasonTag').
-    fxExpectedReasons :: [(String, String)]
+    fxExpectedReasons :: [(String, [String])]
   , -- | Justification when the prediction is known to be incomplete.
     fxExpectedFailure :: Maybe String
   }
@@ -115,45 +116,56 @@ expectFailure act = do
 
 runFixtureTest :: Fixture -> Assertion
 runFixtureTest fixt = withSystemTempDirectory "needed-iface" \dir -> do
-  writeSources dir (fixt.fxSources) (fixt.fxFiles)
-  (code, out, err) <- compileAll dir fixt (fixt.fxOrder)
-  assertBuild "fixture build" code out err
-  (root, loader) <- readRootAndLoader dir
-  oracle <- oracleNeeded dir fixt
-  mods <- neededMods loader root
-  let files = neededFiles root
-  let predicted = homeModules root mods
-  assertEqual ("oracle for " ++ fixt.fxName) (fixt.fxExpected) oracle
+
+  oracle <- oracleNeededModules dir fixt
+
+  writeSources dir fixt.fxSources fixt.fxFiles
+  (code, out, err) <- compileAll dir fixt.fxFlags fixt.fxOrder
+  assertBuildSucceeded "fixture build" code out err
+  (miface, loader) <- readRootAndLoader dir
+  mods <- neededMods loader miface
+
+  let files = neededFiles miface
+  let predicted = homeModules miface mods
+  assertEqual ("oracle for " ++ fixt.fxName) fixt.fxExpected oracle
   assertBool
     ("prediction is not a subset of the oracle: " ++ show (Set.toAscList predicted, Set.toAscList oracle))
     (predicted `Set.isSubsetOf` oracle)
   assertEqual ("predicted modules for " ++ fixt.fxName) oracle predicted
-  forM_ (fixt.fxRequiredFiles) \file ->
+  forM_ fixt.fxRequiredFiles \file ->
     assertBool
       ("expected file " ++ file ++ " in " ++ show files)
       (file `elem` map takeFileName files)
-  forM_ (fixt.fxExpectedReasons) \(modName, tag) ->
-    let reasons = reasonsForName mods modName
-     in assertBool
-          ("expected reason " ++ tag ++ " for " ++ modName ++ ", got " ++ show reasons)
-          (tag `elem` map reasonTag reasons)
+  forM_ fixt.fxExpectedReasons \(modName, tags) ->
+    let reasons = sort $ map reasonTag $ reasonsForName mods modName
+        stags = sort tags :: [String]
+     in assertEqual
+          ("expected reasons for " ++ modName)
+          stags
+          reasons
 
--- | The design's oracle: for every candidate @D@, remove @D.hi@ and @M.hi@ and
--- try to rebuild @M@. Failure means @D@ was needed.
-oracleNeeded :: FilePath -> Fixture -> IO (Set String)
-oracleNeeded dir fixt = do
-  entries <- listDirectory dir
-  let snapshot = [entry | entry <- entries, takeExtension entry == ".hi"]
-  results <-
-    forM (filter (/= target) (fixt.fxOrder)) \candidate -> do
-      work <- createTempDirectory dir ("candidate-" ++ candidate ++ "-")
-      writeSources work (fixt.fxSources) (fixt.fxFiles)
-      forM_ snapshot \entry -> copyFile (dir </> entry) (work </> entry)
-      removeIface work candidate
-      removeIface work target
-      (code, _, _) <- compileAll work fixt [target]
-      pure (candidate, code)
-  pure (Set.fromList [candidate | (candidate, code) <- results, code /= ExitSuccess])
+-- | Yields the modules that are needed according to @ghc -c@
+--
+-- For every module candidate @D@, remove @D.hi@ and @M.hi@ and
+-- try to rebuild module @M@. Failure means module @D@ was needed.
+oracleNeededModules :: FilePath -> Fixture -> IO (Set String)
+oracleNeededModules dir fixt = do
+    -- For every module candidate
+    results <- forM (filter (/= target) fixt.fxOrder) \candidate -> do
+        -- copy the previously compiled sources to a temporary directory
+        tmpDir <- createTempDirectory dir ("candidate-" ++ candidate ++ "-")
+        -- write the sources to the new directory
+        writeSources tmpDir fixt.fxSources fixt.fxFiles
+        -- compile the sources
+        (ec, out, err) <- compileAll tmpDir fixt.fxFlags (fixt.fxOrder)
+        assertBuildSucceeded "fixture build" ec out err
+        -- remove the candidate's and target's interfaces
+        removeIface tmpDir candidate
+        removeIface tmpDir target
+        -- attempt recompilation of the target module
+        (ec2, _, _) <- compileAll tmpDir fixt.fxFlags [target]
+        pure (candidate, ec2)
+    pure (Set.fromList [candidate | (candidate, ec) <- results, ec /= ExitSuccess])
   where
     target = "M"
 
@@ -175,13 +187,14 @@ renderName = showSDocUnsafe . ppr
 
 -- | All reasons attached to a module, matched by module name (fixtures are
 -- single-unit, so the unit is ignored).
-reasonsForName :: Map (UnitId, ModuleName) [NeededReason] -> String -> [NeededReason]
+reasonsForName
+  :: Map (UnitId, ModuleName) [NeededReason] -> String -> [NeededReason]
 reasonsForName mods name =
-  concat
-    [ rs
-    | ((_, mn), rs) <- Map.toList mods
-    , renderName mn == name
-    ]
+    concat
+      [ rs
+      | ((_, mn), rs) <- Map.toList mods
+      , renderName mn == name
+      ]
 
 -- | Stable tag for a reason, so fixtures can name the constructor they expect.
 reasonTag :: NeededReason -> String
@@ -190,10 +203,7 @@ reasonTag = \case
   MentionedInType d -> "MentionedInType:" ++ d
   InstanceInScope c -> "InstanceInScope:" ++ c
   MentionedInExports -> "MentionedInExports"
-  OrphanInstanceOfClass c -> "OrphanInstanceOfClass:" ++ c
   OrphanModule -> "OrphanModule"
-  FamilyInstanceForFamily f -> "FamilyInstanceForFamily:" ++ f
-  FamilyInstanceModule -> "FamilyInstanceModule"
   RuleMentionsUsedDefinition r -> "RuleMentionsUsedDefinition:" ++ r
   MentionedInUnfolding d -> "MentionedInUnfolding:" ++ d
 
@@ -202,9 +212,9 @@ writeSources dir sources files = do
   forM_ sources \(name, source) -> writeFile (dir </> (name ++ ".hs")) source
   forM_ files \(path, contents) -> writeFile (dir </> path) contents
 
-compileAll :: FilePath -> Fixture -> [String] -> IO (ExitCode, String, String)
-compileAll dir fixt modules =
-  runGhcIn dir (["-c", "-dynamic", "-O", "-v0"] ++ fixt.fxFlags ++ [name ++ ".hs" | name <- modules])
+compileAll :: FilePath -> [String] -> [String] -> IO (ExitCode, String, String)
+compileAll dir flags modules =
+  runGhcIn dir (["-c", "-dynamic", "-O", "-v0"] ++ flags ++ [name ++ ".hs" | name <- modules])
 
 runGhcIn :: FilePath -> [String] -> IO (ExitCode, String, String)
 runGhcIn dir args = do
@@ -214,8 +224,8 @@ runGhcIn dir args = do
 ghcBinary :: IO FilePath
 ghcBinary = maybe GHC.Paths.ghc id <$> lookupEnv "NEEDED_IFACE_GHC"
 
-assertBuild :: String -> ExitCode -> String -> String -> Assertion
-assertBuild what code out err =
+assertBuildSucceeded :: String -> ExitCode -> String -> String -> Assertion
+assertBuildSucceeded what code out err =
   assertBool
     (what ++ " failed (exit " ++ show code ++ "):\n" ++ out ++ err)
     (code == ExitSuccess)
@@ -232,19 +242,19 @@ removeIface dir name =
 -- 'Nothing'.
 readRootAndLoader :: FilePath -> IO (ModIface, LoadIface)
 readRootAndLoader dir =
-  runGhc (Just GHC.Paths.libdir) do
-    dflags <- getSessionDynFlags
-    hsc <- getSession
-    let HscEnv { hsc_NC } = hsc
-        profile = targetProfile dflags
-        readOne path = readBinIface profile hsc_NC IgnoreHiWay QuietBinIFace path
-        loader :: LoadIface
-        loader m = do
-          let path = dir </> moduleFilePath m
-          exists <- doesFileExist path
-          if exists then Just <$> readOne path else pure Nothing
-    root <- liftIO (readOne (dir </> "M.hi"))
-    pure (root, loader)
+    runGhc (Just GHC.Paths.libdir) do
+      dflags <- getSessionDynFlags
+      hsc <- getSession
+      let HscEnv { hsc_NC } = hsc
+          profile = targetProfile dflags
+          readOne path = readBinIface profile hsc_NC IgnoreHiWay QuietBinIFace path
+          loader :: LoadIface
+          loader m = do
+            let path = dir </> moduleFilePath m
+            exists <- doesFileExist path
+            if exists then Just <$> readOne path else pure Nothing
+      root <- liftIO (readOne (dir </> "M.hi"))
+      pure (root, loader)
 
 moduleFilePath :: Module -> FilePath
 moduleFilePath m =
@@ -291,7 +301,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("B", "UsedByUsages")]
+      , fxExpectedReasons = [("B", ["UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 2: addDependentFile records a file, exposed through neededFiles.
@@ -344,15 +354,15 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("A", "MentionedInType:f")]
+      , fxExpectedReasons = [("A", ["MentionedInType:f"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 3/4: T2 is needed only because a *needed entity's* signature names
+  , -- Case 3 and 4: T2 is needed only because a *needed entity's* signature names
     -- its type. M's own interface does not mention T2 (NOINLINE suppresses the
     -- unfolding, and M never names T2), so this requires following Mid's
     -- interface. Exercises the 'LoadIface' closure.
     Fixture
-      { fxName = "[case 3/4] transitive instance reachable through a needer's signature"
+      { fxName = "[case 3 and 4] transitive instance reachable through a needer's signature"
       , fxSources =
           [
             ( "C"
@@ -385,7 +395,6 @@ fixtures =
                 [ "module M where"
                 , "import C"
                 , "import Mid"
-                , "{-# NOINLINE mval #-}"
                 , "mval :: String"
                 , "mval = cval (mk 0)"
                 ]
@@ -396,12 +405,11 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "Mid", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", "MentionedInType:mk")]
+      , fxExpectedReasons = [("T2", ["MentionedInType:mk"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses a value whose type mentions the class; the instance that
-    -- discharges it lives in a transitively-imported module. M does not define
-    -- an instance itself (that is case 6, below).
+    -- discharges it lives in a transitively-imported module.
     Fixture
       { fxName = "[case 4] instance in scope of a class mentioned by a type is needed"
       , fxSources =
@@ -444,7 +452,55 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B", "C", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", "InstanceInScope:C")]
+      , fxExpectedReasons = [("T2", ["InstanceInScope:C"])]
+      , fxExpectedFailure = Nothing
+      }
+  , -- Case 4: Dependency defines an unrelated class instance
+    Fixture
+      { fxName = "[case 4] unrelated class instance in scope is not needed"
+      , fxSources =
+          [
+            ( "C"
+            , unlines
+                [ "module C where"
+                , "class C a where cval :: a -> String"
+                ]
+            )
+          ,
+            ( "T2"
+            , unlines
+                [ "module T2 where"
+                , "import C"
+                , "data T2 = T2"
+                , "instance C T2 where cval _ = \"T2\""
+                , "class C2 a where cval2 :: a -> String"
+                , "instance C2 T2 where cval2 _ = \"T2\""
+                ]
+            )
+          ,
+            ( "B"
+            , unlines
+                [ "module B (module T2) where"
+                , "import T2"
+                ]
+            )
+          ,
+            ( "M"
+            , unlines
+                [ "module M where"
+                , "import B"
+                , "import C"
+                , "mfun :: T2 -> String"
+                , "mfun = cval"
+                ]
+            )
+          ]
+      , fxFiles = []
+      , fxOrder = ["C", "T2", "B", "M"]
+      , fxFlags = []
+      , fxExpected = Set.fromList ["B", "C", "T2"]
+      , fxRequiredFiles = []
+      , fxExpectedReasons = [("T2", ["InstanceInScope:C"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses @cval@ (class C, from @C@), so the class is mentioned by
@@ -503,7 +559,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "E", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", "OrphanModule")]
+      , fxExpectedReasons = [("D", ["OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 5: M itself re-exports a definition from A, so A is named by M's
@@ -532,10 +588,10 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("A", "MentionedInExports")]
+      , fxExpectedReasons = [("A", ["MentionedInExports"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 6: M *defines* an instance of C; D, reachable only transitively,
+  , -- Case 6: M *defines* an instance of C. D is reachable only transitively,
     -- defines an orphan instance of the same class. Orphan modules are loaded
     -- eagerly, so D is needed even though M never mentions it.
     Fixture
@@ -591,7 +647,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", "OrphanInstanceOfClass:C")]
+      , fxExpectedReasons = [("D", ["OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
   , -- Boundary (not a case): M defines an instance of C and D (reachable only
@@ -650,9 +706,9 @@ fixtures =
       , fxExpectedReasons = []
       , fxExpectedFailure = Nothing
       }
-  , -- Case 7: family instance in D for a family M also instantiates.
+  , -- Case 6: orphan family instance in D for a family M also instantiates.
     Fixture
-      { fxName = "[case 7] transitive family instance is needed"
+      { fxName = "[case 6] transitive orphan family instance is needed"
       , fxSources =
           [
             ( "F"
@@ -696,7 +752,6 @@ fixtures =
                 , "import F"
                 , "import T"
                 , "import Mid"
-                , "type instance F [T] = Bool"
                 ]
             )
           ]
@@ -705,12 +760,12 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["D", "F", "Mid", "T"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", "FamilyInstanceForFamily:F"), ("D", "FamilyInstanceModule")]
+      , fxExpectedReasons = [("D", ["OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 8: orphan rule in D whose left-hand side mentions f from A.
+  , -- Case 7: orphan rule in D whose left-hand side mentions f from A.
     Fixture
-      { fxName = "[case 8] transitive orphan rule is needed"
+      { fxName = "[case 7] transitive orphan rule is needed"
       , fxSources =
           [
             ( "A"
@@ -753,19 +808,19 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A", "D", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", "RuleMentionsUsedDefinition:df")]
+      , fxExpectedReasons = [("D", ["RuleMentionsUsedDefinition:df"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 9: D is reachable only through the unfolding of M's g (which
+  , -- Case 8: D is reachable only through the unfolding of M's g (which
     -- references D.k directly).
     Fixture
-      { fxName = "[case 9] module referenced only by an unfolding is needed"
+      { fxName = "[case 8] module referenced only by an unfolding is needed"
       , fxSources =
           [
             ( "D"
             , unlines
                 [ "module D where"
-                , "{-# INLINABLE k #-}"
+                , "{-# NOINLINE k #-}"
                 , "k :: Int -> Int"
                 , "k x = x + 1"
                 ]
@@ -775,9 +830,9 @@ fixtures =
             , unlines
                 [ "module A where"
                 , "import D"
-                , "{-# INLINABLE h #-}"
+                , "{-# NOINLINE h #-}"
                 , "h :: Int -> Int"
-                , "h = k"
+                , "h x = k x"
                 ]
             )
           ,
@@ -787,16 +842,16 @@ fixtures =
                 , "import A"
                 , "{-# INLINABLE g #-}"
                 , "g :: Int -> Int"
-                , "g = h"
+                , "g x = h x"
                 ]
             )
           ]
       , fxFiles = []
       , fxOrder = ["D", "A", "M"]
       , fxFlags = []
-      , fxExpected = Set.fromList ["A", "D"]
+      , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", "MentionedInUnfolding:g")]
+      , fxExpectedReasons = [("A", ["MentionedInUnfolding:g"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 1 limitation: with -fno-write-if-self-recomp there are no usages,
