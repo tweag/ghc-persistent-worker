@@ -128,9 +128,6 @@ runFixtureTest fixt = withSystemTempDirectory "needed-iface" \dir -> do
   let files = neededFiles miface
   let predicted = homeModules miface mods
   assertEqual ("oracle for " ++ fixt.fxName) fixt.fxExpected oracle
-  assertBool
-    ("prediction is not a subset of the oracle: " ++ show (Set.toAscList predicted, Set.toAscList oracle))
-    (predicted `Set.isSubsetOf` oracle)
   assertEqual ("predicted modules for " ++ fixt.fxName) oracle predicted
   forM_ fixt.fxRequiredFiles \file ->
     assertBool
@@ -263,8 +260,7 @@ moduleFilePath m =
 -- were established with the same oracle.
 fixtures :: [Fixture]
 fixtures =
-  [ -- Case 1: A is imported only transitively and never used, so it is
-    -- superfluous. (A *directly* imported module is always needed.)
+  [
     Fixture
       { fxName = "[case 1] transitive unused import is superfluous"
       , fxSources =
@@ -303,7 +299,7 @@ fixtures =
       , fxExpectedReasons = [("B", ["MentionedInUnfolding:mval", "UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 2: addDependentFile records a file, exposed through neededFiles.
+  ,
     Fixture
       { fxName = "[case 2] addDependentFile is reported as a needed file"
       , fxSources =
@@ -327,7 +323,7 @@ fixtures =
       , fxExpectedReasons = []
       , fxExpectedFailure = Nothing
       }
-  , -- Case 3: A is used only in a type.
+  ,
     Fixture
       { fxName = "[case 3] module used only in a type is needed"
       , fxSources =
@@ -356,10 +352,7 @@ fixtures =
       , fxExpectedReasons = [("A", ["MentionedInType:f", "UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 3 and 4: T2 is needed only because a *needed entity's* signature names
-    -- its type. M's own interface does not mention T2 (NOINLINE suppresses the
-    -- unfolding, and M never names T2), so this requires following Mid's
-    -- interface. Exercises the 'LoadIface' closure.
+  ,
     Fixture
       { fxName = "[case 3 and 4] transitive instance reachable through a needer's signature"
       , fxSources =
@@ -503,13 +496,18 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B", "C", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", ["InstanceInScope:C","InstanceInScope:C2","MentionedInType:mfun","MentionedInUnfolding:mfun","UsedByUsages"])]
+      , fxExpectedReasons =
+          [ ( "T2"
+            , [ "InstanceInScope:C"
+              , "MentionedInType:mfun"
+              , "MentionedInUnfolding:mfun"
+              , "UsedByUsages"
+              ]
+            )
+          ]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 4: M uses @cval@ (class C, from @C@), so the class is mentioned by
-    -- the context of a needed entity. The instance @C E@ is defined in the
-    -- orphan module @D@, reachable only through @Mid@. @dep_orphs@ supplies
-    -- @D@; @M@'s usages do not.
+  ,
     Fixture
       { fxName = "[case 4] orphan instance in scope of a used class method is needed"
       , fxSources =
@@ -565,8 +563,7 @@ fixtures =
       , fxExpectedReasons = [("D", ["MentionedInUnfolding:mval","OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 5: M itself re-exports a definition from A, so A is named by M's
-    -- @mi_exports@.
+  ,
     Fixture
       { fxName = "[case 5] re-exported module is needed"
       , fxSources =
@@ -594,9 +591,7 @@ fixtures =
       , fxExpectedReasons = [("A", ["UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 6: M *defines* an instance of C. D is reachable only transitively,
-    -- defines an orphan instance of the same class. Orphan modules are loaded
-    -- eagerly, so D is needed even though M never mentions it.
+  ,
     Fixture
       { fxName = "[case 6] M instantiates a class; a transitive orphan instance of that class is needed"
       , fxSources =
@@ -760,7 +755,7 @@ fixtures =
       , fxExpectedReasons = [("D", ["OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 7: orphan rule in D whose left-hand side mentions f from A.
+  ,
     Fixture
       { fxName = "[case 7] transitive orphan rule is needed"
       , fxSources =
@@ -849,9 +844,7 @@ fixtures =
       , fxRequiredFiles = []
       , fxExpectedReasons =
           [ ("A", ["UsedByUsages"])
-          , -- D appears in two unfoldings: M's g (h was inlined into g) and
-            -- A's h (h = k). Both are true, so both are reported.
-            ("D", ["MentionedInUnfolding:g", "MentionedInUnfolding:h"])
+          , ("D", ["MentionedInUnfolding:g", "MentionedInUnfolding:h"])
           ]
       , fxExpectedFailure = Nothing
       }
