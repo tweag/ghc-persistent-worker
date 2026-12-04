@@ -33,7 +33,7 @@
 --   * case 2 (object files)  — @UsageFile@, returned separately by 'neededFiles'
 --   * case 3 (types)         — 'freeNamesIfDecl' minus its unfoldings
 --   * case 4 (instances)     — @mi_insts@ classes and head tycons
---   * case 5 (exports)       — @mi_exports@
+--   * case 5 (exports)       — @mi_exports@ seem to be included in mi_usages
 --   * case 6 (orphan insts)  — @dep_orphs@
 --   * case 7 (orphan rules)  — @dep_orphs@, cross-referenced against the rules
 --   * case 8 (unfoldings)    — 'freeNamesIfDecl' restricted to unfoldings
@@ -56,7 +56,6 @@ import Data.Maybe (maybeToList)
 import qualified Data.Set as Set
 import Data.Set (Set)
 import GHC (ModuleName)
-import GHC.Core (isOrphan)
 import GHC.Data.FastString (unpackFS)
 import GHC.Iface.Syntax (
   IfaceClsInst (..),
@@ -74,7 +73,7 @@ import GHC.Iface.Type (IfaceTyCon (..))
 import GHC.Types.Avail (availNames)
 import GHC.Types.Name (Name, nameModule_maybe, nameOccName)
 import GHC.Types.Name.Occurrence (OccName, occNameString)
-import GHC.Types.Name.Set (minusNameSet, nameSetElemsStable)
+import GHC.Types.Name.Set (NameSet, minusNameSet, nameSetElemsStable)
 import GHC.Unit (Definite (..), GenUnit (..), Module, UnitId, mkModule, moduleName, moduleUnitId)
 import GHC.Unit.Module.Deps (Usage (..), dep_orphs)
 import GHC.Unit.Module.ModIface (
@@ -107,8 +106,6 @@ data NeededReason
     MentionedInType String
   | -- | case 4: class or head of an instance in scope
     InstanceInScope String
-  | -- | case 5: mentioned in the exports
-    MentionedInExports
   | -- | case 6 fallback: module is in @dep_orphs@ and loaded eagerly
     OrphanModule
   | -- | case 7: orphan rule whose LHS mentions a used definition
@@ -156,13 +153,21 @@ neededFiles iface =
   , UsageFile { usg_file_path = path } <- [usage]
   ]
 
+-- | References to modules and other entities
+--
+data Reference
+  = -- | A module reference with a reason
+    ModuleRef Module NeededReason
+  | -- | An entity reference
+    EntityRef Module OccName
+
 -- | References recorded directly in @iface@'s own interface fields.
-selfRefs :: ModIface -> [(Module, NeededReason)]
+selfRefs :: ModIface -> [Reference]
 selfRefs iface =
-  usageRefs ++ exportRefs ++ orphanRefs ++ declRefs iface ++ instRefs iface
+  usageRefs ++ orphanRefs ++ declRefs iface ++ instRefs iface ++ usedEntityRefs iface
   where
     usageRefs =
-      [ (m, UsedByUsages)
+      [ ModuleRef m UsedByUsages
       | usage <- usagesOf iface
       , m <- usageModule usage
       ]
@@ -175,14 +180,19 @@ selfRefs iface =
       UsageMergedRequirement { usg_mod } -> [usg_mod]
       UsageFile {} -> []
 
-    exportRefs =
-      [ (m, MentionedInExports)
-      | avail <- mi_exports iface
-      , name <- availNames avail
-      , m <- maybeToList (nameModule_maybe name)
-      ]
+    orphanRefs = [ModuleRef m OrphanModule | m <- dep_orphs (mi_deps iface)]
 
-    orphanRefs = [(m, OrphanModule) | m <- dep_orphs (mi_deps iface)]
+-- | The entities @M@ actually uses, from @usg_entities@. The closure follows
+-- the types and unfoldings of these, and of nothing else: walking every
+-- declaration of every loaded interface would attribute references from
+-- definitions M never uses.
+usedEntityRefs :: ModIface -> [Reference]
+usedEntityRefs iface =
+  [ EntityRef (mkHomeModule uid mn) occ
+  | usage <- usagesOf iface
+  , UsageHomeModule { usg_unit_id = uid, usg_mod_name = mn, usg_entities = entities } <- [usage]
+  , (occ, _) <- entities
+  ]
 
 -- | Modules mentioned in the declarations' types and, separately, unfoldings.
 --
@@ -193,31 +203,48 @@ selfRefs iface =
 -- itself. Without this, every module's generated @$trModule@ \/ @$trModule1@
 -- \/ ... bindings (the @Typeable@ representation) show up as unfolding reasons
 -- for the module itself, because those bindings are mutually recursive.
-declRefs :: ModIface -> [(Module, NeededReason)]
-declRefs iface = concatMap refsFor (declsOf iface)
+--
+-- Each referenced name yields both a module reference (so the module is
+-- recorded) and an entity reference (so the declaration can be walked if that
+-- entity is needed). Compiler-generated names only yield the module reference.
+declRefs :: ModIface -> [Reference]
+declRefs iface = concatMap (declWork iface) (declsOf iface)
+
+-- | The references made by one declaration.
+declWork :: ModIface -> IfaceDecl -> [Reference]
+declWork iface decl = typeWork ++ unfoldWork
   where
     owner = keyOfModule (mi_module iface)
+    label = declLabel decl
+    allNames = freeNamesIfDecl decl
+    nonUnfoldNames = freeNamesIfDecl (withoutUnfoldings decl)
+    unfoldNames = allNames `minusNameSet` nonUnfoldNames
 
-    refsFor decl =
-      let label = declLabel decl
-          allNames = freeNamesIfDecl decl
-          nonUnfoldNames = freeNamesIfDecl (withoutUnfoldings decl)
-          unfoldNames = allNames `minusNameSet` nonUnfoldNames
-      in typeRefs label nonUnfoldNames ++ unfoldRefs label unfoldNames
+    typeWork = nameWork owner (MentionedInType label) nonUnfoldNames
+    unfoldWork = nameWork owner (MentionedInUnfolding label) unfoldNames
 
-    typeRefs label names =
-      [ (m, MentionedInType label)
-      | name <- nameSetElemsStable names
-      , Just m <- [nameModule_maybe name]
-      , keyOfModule m /= owner
-      ]
+-- | A module reference plus an entity reference for each name, skipping the
+-- referencing module itself and compiler-generated definitions.
+nameWork :: Key -> NeededReason -> NameSet -> [Reference]
+nameWork owner reason names =
+  concat
+    [ ModuleRef m reason : entityWork name m
+    | name <- nameSetElemsStable names
+    , Just m <- [nameModule_maybe name]
+    , keyOfModule m /= owner
+    ]
+  where
+    entityWork name m
+      | isGeneratedName name = []
+      | otherwise = [EntityRef m (nameOccName name)]
 
-    unfoldRefs label names =
-      [ (m, MentionedInUnfolding label)
-      | name <- nameSetElemsStable names
-      , Just m <- [nameModule_maybe name]
-      , keyOfModule m /= owner
-      ]
+-- | A declaration whose occurrence is compiler-generated (@$f...@ dfuns,
+-- @$tc...@ reps, @$trModule@, ...), never a user definition.
+isGeneratedName :: Name -> Bool
+isGeneratedName name =
+  case occNameString (nameOccName name) of
+    ('$' : _) -> True
+    _ -> False
 
 declLabel :: IfaceDecl -> String
 declLabel decl = occNameString (nameOccName (ifName decl))
@@ -236,15 +263,25 @@ isUnfoldItem _ = False
 -- | Modules mentioned by the classes and head types of the instances.
 --
 -- The instance context is not stored in 'IfaceClsInst'; it lives on the dfun
--- declaration, which 'declRefs' already scans.
-instRefs :: ModIface -> [(Module, NeededReason)]
-instRefs iface =
-  [ (m, InstanceInScope (occNameString (nameOccName (ifInstCls inst))))
-  | inst <- mi_insts iface
-  , name <- ifInstCls inst : ifDFun inst : tyConNames inst
-  , m <- maybeToList (nameModule_maybe name)
-  ]
+-- declaration, so the dfun is an entity reference (walking it yields the
+-- context's types).
+instRefs :: ModIface -> [Reference]
+instRefs iface = classRefs ++ headRefs
   where
+    classRefs =
+      [ ModuleRef m (InstanceInScope (occNameString (nameOccName (ifInstCls inst))))
+      | inst <- mi_insts iface
+      , name <- ifInstCls inst : ifDFun inst : tyConNames inst
+      , Just m <- [nameModule_maybe name]
+      ]
+
+    headRefs =
+      [ EntityRef m (nameOccName name)
+      | inst <- mi_insts iface
+      , name <- ifInstCls inst : ifDFun inst : tyConNames inst
+      , Just m <- [nameModule_maybe name]
+      ]
+
     tyConNames inst =
       [ ifaceTyConName tc
       | Just tc <- ifInstTys inst
@@ -300,59 +337,84 @@ neededByRules info iface =
 
 -- | Predict the needed modules, following the interface closure with @load@.
 neededMods :: LoadIface -> ModIface -> IO (Map (UnitId, ModuleName) [NeededReason])
-neededMods load root = go Map.empty Map.empty Set.empty (selfRefs root)
+neededMods load root = go Map.empty Map.empty Set.empty Set.empty (selfRefs root)
   where
     rootKey = keyOfModule (mi_module root)
     info = rootInfo root
 
-    -- @go acc cache expanded refs@ computes the needed modules and reasons
+    -- @go acc cache expanded walked work@ computes the needed modules and
+    -- reasons.
     --
     -- * @acc@ reasons encountered so far
     -- * @cache@ loaded interfaces so far
-    -- * @expanded@ modules whose references have been expanded
-    -- * @refs@ references to analyse next
+    -- * @expanded@ modules whose instances have been scanned
+    -- * @walked@ entities whose declarations have been walked
+    -- * @work@ references to analyse next
     --
-    go acc _ _ [] = pure acc
-    go acc cache expanded ((m, reason) : rest)
-      | key == rootKey = go acc cache expanded rest
+    go acc _ _ _ [] = pure acc
+    go acc cache expanded walked (work : rest) =
+      case work of
+        ModuleRef m reason -> stepModule acc cache expanded walked m reason rest
+        EntityRef m occ -> stepEntity acc cache expanded walked m occ rest
+
+    -- A module reference: record it, scan its instances once, and (for an
+    -- orphan module) look for rules. Its declarations are not walked here.
+    stepModule acc cache expanded walked m reason rest
+      | key == rootKey = go acc cache expanded walked rest
       | otherwise = do
           (cache', mIface) <- getIface load cache key m
+          let acc' = insertReasons key [reason] acc
           case mIface of
-            Nothing ->
-              go
-                (insertReasons key [reason] acc)
-                cache'
-                expanded
-                rest
-            Just iface -> do
-              case reason of
-                -- rules only show up in modules that are listed in dep_orphs
-                OrphanModule ->
-                  go
-                    (insertReasons key (reason : neededByRules info iface) acc)
-                    cache'
-                    expanded
-                    rest
-                _
-                  | key `Set.member` expanded ->
+            Nothing -> go acc' cache' expanded walked rest
+            Just iface
+              | key `Set.member` expanded ->
+                  go acc' cache' expanded walked rest
+              | otherwise ->
+                  case reason of
+                    -- rules only show up in modules listed in dep_orphs
+                    OrphanModule ->
                       go
-                        (insertReasons key [reason] acc)
-                        cache'
-                        expanded
-                        rest
-                  | otherwise -> do
-                      go
-                        (insertReasons key [reason] acc)
+                        (insertReasons key (neededByRules info iface) acc')
                         cache'
                         (Set.insert key expanded)
-                        -- References from a loaded interface: declaration
-                        -- types/unfoldings (cases 3 and 8) and instance
-                        -- classes/heads (case 4).
-                        (declRefs iface ++ instRefs iface ++ rest)
+                        walked
+                        rest
+                    _ ->
+                      go
+                        acc'
+                        cache'
+                        (Set.insert key expanded)
+                        walked
+                        (instRefs iface ++ rest)
       where
         key = keyOfModule m
 
-        reasonsFor key acc = Map.findWithDefault [] key acc
+    -- A needed entity: walk that declaration's type (case 3) and unfolding
+    -- (case 8). This is what keeps the closure from following declarations M
+    -- does not use.
+    stepEntity acc cache expanded walked m occ rest
+      | key == rootKey = go acc cache expanded walked rest
+      | ent `Set.member` walked = go acc cache expanded walked rest
+      | otherwise = do
+          (cache', mIface) <- getIface load cache key m
+          let walked' = Set.insert ent walked
+          case mIface of
+            Nothing -> go acc cache' expanded walked' rest
+            Just iface ->
+              case Map.lookup occ (declMap iface) of
+                Nothing -> go acc cache' expanded walked' rest
+                Just decl -> go acc cache' expanded walked' (declWork iface decl ++ rest)
+      where
+        key = keyOfModule m
+        ent = (key, occ)
+
+
+declMap :: ModIface -> Map OccName IfaceDecl
+declMap iface =
+  Map.fromList
+    [ (nameOccName (ifName decl), decl)
+    | decl <- declsOf iface
+    ]
 
 getIface :: LoadIface -> Map Key (Maybe ModIface) -> Key -> Module -> IO (Map Key (Maybe ModIface), Maybe ModIface)
 getIface load cache key m =

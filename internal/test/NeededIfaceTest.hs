@@ -202,7 +202,6 @@ reasonTag = \case
   UsedByUsages -> "UsedByUsages"
   MentionedInType d -> "MentionedInType:" ++ d
   InstanceInScope c -> "InstanceInScope:" ++ c
-  MentionedInExports -> "MentionedInExports"
   OrphanModule -> "OrphanModule"
   RuleMentionsUsedDefinition r -> "RuleMentionsUsedDefinition:" ++ r
   MentionedInUnfolding d -> "MentionedInUnfolding:" ++ d
@@ -301,7 +300,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("B", ["UsedByUsages"])]
+      , fxExpectedReasons = [("B", ["MentionedInUnfolding:mval", "UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 2: addDependentFile records a file, exposed through neededFiles.
@@ -354,7 +353,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("A", ["MentionedInType:f"])]
+      , fxExpectedReasons = [("A", ["MentionedInType:f", "UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 3 and 4: T2 is needed only because a *needed entity's* signature names
@@ -405,7 +404,11 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "Mid", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", ["MentionedInType:mk"])]
+      , fxExpectedReasons =
+          [ ( "T2"
+            , ["InstanceInScope:C","MentionedInType:mk","MentionedInUnfolding:mk","MentionedInUnfolding:mval"]
+            )
+          ]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses a value whose type mentions the class; the instance that
@@ -452,7 +455,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B", "C", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", ["InstanceInScope:C"])]
+      , fxExpectedReasons = [("T2", ["InstanceInScope:C","MentionedInType:mfun","MentionedInUnfolding:mfun","UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: Dependency defines an unrelated class instance
@@ -500,7 +503,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["B", "C", "T2"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("T2", ["InstanceInScope:C"])]
+      , fxExpectedReasons = [("T2", ["InstanceInScope:C","InstanceInScope:C2","MentionedInType:mfun","MentionedInUnfolding:mfun","UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 4: M uses @cval@ (class C, from @C@), so the class is mentioned by
@@ -559,7 +562,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "E", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", ["OrphanModule"])]
+      , fxExpectedReasons = [("D", ["MentionedInUnfolding:mval","OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 5: M itself re-exports a definition from A, so A is named by M's
@@ -588,7 +591,7 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("A", ["MentionedInExports"])]
+      , fxExpectedReasons = [("A", ["UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 6: M *defines* an instance of C. D is reachable only transitively,
@@ -650,13 +653,7 @@ fixtures =
       , fxExpectedReasons = [("D", ["OrphanModule"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Boundary (not a case): M defines an instance of C and D (reachable only
-    -- transitively) defines a *non-orphan* instance of C. The prompt's case 6
-    -- is about orphan instances only. In one-shot `ghc -c` GHC does not see
-    -- non-orphan instances below a module (`hugSomeThingsBelowUs` returns []),
-    -- so D is superfluous. Under `ghc --make` D would be visible; see section
-    -- 6.4 and limitation 3 in the design. The oracle is the one-shot build, so
-    -- this pins down the boundary.
+  ,
     Fixture
       { fxName = "[boundary] non-orphan transitive instance is superfluous in one-shot (not case 6)"
       , fxSources =
@@ -706,7 +703,7 @@ fixtures =
       , fxExpectedReasons = []
       , fxExpectedFailure = Nothing
       }
-  , -- Case 6: orphan family instance in D for a family M also instantiates.
+  ,
     Fixture
       { fxName = "[case 6] transitive orphan family instance is needed"
       , fxSources =
@@ -808,11 +805,10 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["A", "D", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", ["RuleMentionsUsedDefinition:df"])]
+      , fxExpectedReasons = [("D", ["OrphanModule", "RuleMentionsUsedDefinition:df"])]
       , fxExpectedFailure = Nothing
       }
-  , -- Case 8: D is reachable only through the unfolding of M's g (which
-    -- references D.k directly).
+  ,
     Fixture
       { fxName = "[case 8] module referenced only by an unfolding is needed"
       , fxSources =
@@ -820,7 +816,7 @@ fixtures =
             ( "D"
             , unlines
                 [ "module D where"
-                , "{-# NOINLINE k #-}"
+                , "{-# INLINABLE k #-}"
                 , "k :: Int -> Int"
                 , "k x = x + 1"
                 ]
@@ -830,7 +826,7 @@ fixtures =
             , unlines
                 [ "module A where"
                 , "import D"
-                , "{-# NOINLINE h #-}"
+                , "{-# INLINABLE h #-}"
                 , "h :: Int -> Int"
                 , "h x = k x"
                 ]
@@ -849,9 +845,104 @@ fixtures =
       , fxFiles = []
       , fxOrder = ["D", "A", "M"]
       , fxFlags = []
+      , fxExpected = Set.fromList ["A", "D"]
+      , fxRequiredFiles = []
+      , fxExpectedReasons =
+          [ ("A", ["UsedByUsages"])
+          , -- D appears in two unfoldings: M's g (h was inlined into g) and
+            -- A's h (h = k). Both are true, so both are reported.
+            ("D", ["MentionedInUnfolding:g", "MentionedInUnfolding:h"])
+          ]
+      , fxExpectedFailure = Nothing
+      }
+  ,
+    Fixture
+      { fxName = "[case 8] module needed through an imported unfolded definition"
+      , fxSources =
+          [
+            ( "D"
+            , unlines
+                [ "module D where"
+                , "{-# INLINABLE k #-}"
+                , "k :: Int -> Int"
+                , "k x = x + 1"
+                ]
+            )
+          ,
+            ( "A"
+            , unlines
+                [ "module A where"
+                , "import D"
+                , "{-# INLINABLE h #-}"
+                , "h :: Int -> Int"
+                , "h x = k x"
+                ]
+            )
+          ,
+            ( "M"
+            , unlines
+                [ "module M where"
+                , "import A"
+                , "{-# NOINLINE g #-}"
+                , "g :: Int -> Int"
+                , "g x = h x"
+                ]
+            )
+          ]
+      , fxFiles = []
+      , fxOrder = ["D", "A", "M"]
+      , fxFlags = []
+      , fxExpected = Set.fromList ["A", "D"]
+      , fxRequiredFiles = []
+      , fxExpectedReasons =
+          [ ("A", ["UsedByUsages"])
+          , ("D", ["MentionedInUnfolding:h"])
+          ]
+      , fxExpectedFailure = Nothing
+      }
+  ,
+    Fixture
+      { fxName = "[case 8] unused imported unfolding does not need the module"
+      , fxSources =
+          [
+            ( "D"
+            , unlines
+                [ "module D where"
+                , "{-# INLINABLE k #-}"
+                , "k :: Int -> Int"
+                , "k x = x + 1"
+                ]
+            )
+          ,
+            ( "A"
+            , unlines
+                [ "module A where"
+                , "import D"
+                , "{-# INLINABLE h #-}"
+                , "h :: Int -> Int"
+                , "h x = k x"
+                , "{-# NOINLINE plain #-}"
+                , "plain :: Int -> Int"
+                , "plain x = x"
+                ]
+            )
+          ,
+            ( "M"
+            , unlines
+                [ "module M where"
+                , "import A"
+                , "{-# NOINLINE g #-}"
+                , "g :: Int -> Int"
+                , "g = plain"
+                ]
+            )
+          ]
+      , fxFiles = []
+      , fxOrder = ["D", "A", "M"]
+      , fxFlags = []
       , fxExpected = Set.fromList ["A"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("A", ["MentionedInUnfolding:g"])]
+      , fxExpectedReasons = [("A", ["UsedByUsages"])]
       , fxExpectedFailure = Nothing
       }
   , -- Case 1 limitation: with -fno-write-if-self-recomp there are no usages,
