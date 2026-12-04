@@ -156,8 +156,19 @@ neededFiles iface =
 data Reference
   = -- | A module reference with a reason
     ModuleRef Module NeededReason
-  | -- | An entity reference
-    EntityRef Module OccName
+  | -- | An entity reference, and how it was reached
+    EntityRef RefKind Module OccName
+
+-- | How an entity was reached. This matters because reaching a class through
+-- its use in a type or through one of its methods puts its instances in scope
+-- (case 4), whereas merely naming the class in an instance declaration does
+-- not: defining @instance C M@ does not make @C@'s other instances relevant.
+data RefKind
+  = -- | mentioned by a declaration's type (or an instance head/context)
+    TypeMention
+  | -- | listed in @usg_entities@
+    UsageMention
+  deriving stock (Eq, Show)
 
 -- | References recorded directly in @iface@'s own interface fields.
 --
@@ -186,7 +197,7 @@ selfRefs iface =
 -- | The entities @M@ actually uses, from @usg_entities@.
 usedEntityRefs :: ModIface -> [Reference]
 usedEntityRefs iface =
-  [ EntityRef (mkHomeModule uid mn) occ
+  [ EntityRef UsageMention (mkHomeModule uid mn) occ
   | usage <- usagesOf iface
   , UsageHomeModule { usg_unit_id = uid, usg_mod_name = mn, usg_entities = entities } <- [usage]
   , (occ, _) <- entities
@@ -205,8 +216,17 @@ usedEntityRefs iface =
 -- Each referenced name yields both a module reference (so the module is
 -- recorded) and an entity reference (so the declaration can be analyzed if that
 -- entity is needed). Compiler-generated names only yield the module reference.
+--
+-- Compiler-generated declarations are skipped entirely. They are not types or
+-- contexts the user wrote: @$fCM@ is the dfun of M's own @instance C M@, and
+-- taking its @C.C M@ type as "M mentions C" would put @C@ in scope and, through
+-- case 4, drag in every orphan instance of @C@ and their head types. Defining
+-- an instance is not using its class; using the class (@cval@, or a @C a =>@
+-- context) is.
 declRefs :: ModIface -> [Reference]
-declRefs iface = concatMap (declWork iface) (declsOf iface)
+declRefs iface =
+  concatMap (declWork iface) [d | d <- declsOf iface, not (isGeneratedDecl d)]
+
 
 -- | The references made by one declaration.
 declWork :: ModIface -> IfaceDecl -> [Reference]
@@ -232,7 +252,23 @@ nameWork owner reason names =
     , keyOfModule m /= owner
     ]
   where
-    entityRef name m = [EntityRef m (nameOccName name)]
+    -- A compiler-generated name is recorded as a module reference but is not
+    -- an entity to walk: there is no user declaration behind it.
+    entityRef name m
+      | isGeneratedName name = []
+      | otherwise = [EntityRef TypeMention m (nameOccName name)]
+
+-- | A name GHC generated (@$f...@ dfuns, @$tc...@ reps, @$trModule@, ...),
+-- never one the user wrote.
+isGeneratedName :: Name -> Bool
+isGeneratedName name =
+  case occNameString (nameOccName name) of
+    ('$' : _) -> True
+    _ -> False
+
+-- | A declaration whose name GHC generated, never a user definition.
+isGeneratedDecl :: IfaceDecl -> Bool
+isGeneratedDecl = isGeneratedName . ifName
 
 declLabel :: IfaceDecl -> String
 declLabel decl = occNameString (nameOccName (ifName decl))
@@ -286,7 +322,7 @@ instanceRefs inScope done0 iface = foldl collect (done0, []) (mi_insts iface)
       | name <- ifInstCls inst : ifDFun inst : tyConNames inst
       , Just m <- [nameModule_maybe name]
       ]
-        ++ [ EntityRef m (nameOccName name)
+        ++ [ EntityRef TypeMention m (nameOccName name)
            | name <- ifInstCls inst : ifDFun inst : tyConNames inst
            , Just m <- [nameModule_maybe name]
            ]
@@ -355,8 +391,6 @@ data State = State
   , stMentioned :: Set Name
   -- ^ classes mentioned by the types/contexts walked so far (case 4 scope)
   , stInstDone :: Set Name
-  , stNoScan :: Set Key
-  -- ^ modules loaded only as orphans: their instances are not case 4
   -- ^ dfuns of the instances already scheduled
   }
 
@@ -379,7 +413,6 @@ neededMods load root = go st1 (selfRefs root ++ refs)
         , stWalked = Set.empty
         , stMentioned = rootScope
         , stInstDone = Set.empty
-        , stNoScan = Set.empty
         }
 
     (st1, refs) = scheduleInstances st0 [root]
@@ -397,7 +430,7 @@ neededMods load root = go st1 (selfRefs root ++ refs)
     go st (work : rest) =
       case work of
         ModuleRef m reason -> stepModule st m reason rest
-        EntityRef m occ -> stepEntity st m occ rest
+        EntityRef kind m occ -> stepEntity st kind m occ rest
 
     -- A module reference: record it, schedule the in-scope instances it
     -- defines, and (for an orphan module) look for rules. Its declarations are
@@ -417,7 +450,6 @@ neededMods load root = go st1 (selfRefs root ++ refs)
                   go
                     st2
                       { stAcc = insertReasons key (neededByRules info iface) st2.stAcc
-                      , stNoScan = Set.insert key st2.stNoScan
                       }
                     rest
                 _ -> do
@@ -430,7 +462,7 @@ neededMods load root = go st1 (selfRefs root ++ refs)
     -- (case 8). A class its type or context mentions makes that class's
     -- instances in scope (case 4), so a wider scope re-scans the interfaces
     -- already loaded.
-    stepEntity st m occ rest
+    stepEntity st kind m occ rest
       | key == rootKey = go st rest
       | ent `Set.member` st.stWalked = go st rest
       | otherwise = do
@@ -442,16 +474,30 @@ neededMods load root = go st1 (selfRefs root ++ refs)
               case Map.lookup occ (declMap iface) of
                 Nothing -> go st2 rest
                 Just decl ->
-                  let mentioned' = st2.stMentioned <> Set.fromList (ownClassName decl)
+                  let mentioned' = st2.stMentioned <> scopedClass kind decl occ
                    in if mentioned' == st2.stMentioned
                         then go st2 (declWork iface decl ++ rest)
                         else do
                           let st3 = st2 { stMentioned = mentioned' }
-                              (st4, refs') = scheduleInstances st3 (scannableIfaces st3)
+                              (st4, refs') = scheduleInstances st3 (loadedIfaces st3)
                           go st4 (declWork iface decl ++ refs' ++ rest)
       where
         key = keyOfModule m
         ent = (key, occ)
+
+-- | The class, if any, that reaching this declaration puts in scope.
+--
+-- Reaching a *class* declaration puts it in scope only when it was reached as
+-- a type mention or through one of its methods. Reaching it by its own name
+-- from @usg_entities@ is what defining @instance C M@ records, and must not
+-- widen the instance scope.
+scopedClass :: RefKind -> IfaceDecl -> OccName -> Set Name
+scopedClass kind decl occ =
+  case decl of
+    IfaceClass {}
+      | kind == TypeMention || occ /= nameOccName (ifName decl) ->
+          Set.singleton (ifName decl)
+    _ -> Set.empty
 
 -- | Schedule the in-scope instances of the given interfaces.
 scheduleInstances :: State -> [ModIface] -> (State, [Reference])
@@ -462,14 +508,9 @@ scheduleInstances st ifaces =
       (doneTotal, refsTotal) = foldl scan (st.stInstDone, []) ifaces
    in (st { stInstDone = doneTotal }, refsTotal)
 
--- | Interfaces that may contribute case-4 instances: everything loaded
--- except the modules loaded only as orphans.
-scannableIfaces :: State -> [ModIface]
-scannableIfaces st =
-  [ iface
-  | (key, Just iface) <- Map.toList st.stCache
-  , key `Set.notMember` st.stNoScan
-  ]
+-- | Interfaces loaded so far.
+loadedIfaces :: State -> [ModIface]
+loadedIfaces st = [iface | Just iface <- Map.elems st.stCache]
 
 declMap :: ModIface -> Map OccName IfaceDecl
 declMap iface =

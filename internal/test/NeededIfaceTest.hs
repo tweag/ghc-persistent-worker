@@ -560,7 +560,21 @@ fixtures =
       , fxFlags = []
       , fxExpected = Set.fromList ["C", "D", "E", "Mid"]
       , fxRequiredFiles = []
-      , fxExpectedReasons = [("D", ["MentionedInUnfolding:mval","OrphanModule"])]
+      , -- D is reached three ways, all true:
+        --
+        --   * OrphanModule: D is in dep_orphs, loaded eagerly;
+        --   * InstanceInScope:C: D's @instance C E@ is in scope, because M
+        --     uses @cval@, so C is mentioned by a needed entity;
+        --   * MentionedInUnfolding:mval: M.mval's unfolding is literally
+        --     @D.$fCE_$ccval@ (the instance method, after inlining).
+        fxExpectedReasons =
+          [ ( "D"
+            , [ "InstanceInScope:C"
+              , "MentionedInUnfolding:mval"
+              , "OrphanModule"
+              ]
+            )
+          ]
       , fxExpectedFailure = Nothing
       }
   ,
