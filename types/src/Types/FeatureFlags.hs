@@ -18,6 +18,8 @@ data FeatureFlag =
   FeatureLazyByteCode
   |
   FeatureIncrModGraph
+  |
+  FeatureNeededIfaceDump
   deriving stock (Eq, Show)
 
 -- | Runtime feature flags that control alternative implementations.
@@ -35,6 +37,10 @@ data FeatureFlags =
     lazyByteCode :: Bool,
     -- | Use incremental update of ModuleGraph.
     useIncrModGraph :: Bool,
+    -- | After each successful compile, write the predicted needed interfaces of
+    -- the compiled module to the worker log (see
+    -- 'Internal.Compile.NeededIface.Dump').
+    neededIfaceDump :: Bool,
     -- | Limit the number of BCOs that may reside in the loader state.
     --
     -- When set and 'lazyByteCode' is enabled, the least recently used entries are unloaded at the end of each compile
@@ -74,5 +80,6 @@ defaultFeatureFlags =
     lazyByteCode = False,
 #endif
     lazyByteCodeCacheLimit = Nothing,
-    useIncrModGraph = True
+    useIncrModGraph = True,
+    neededIfaceDump = False
   }

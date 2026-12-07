@@ -5,10 +5,8 @@ module GhcWorker.GhcHandler where
 import Common.Grpc (GrpcHandler (..))
 import Control.Concurrent (MVar)
 import Control.Concurrent.MVar (readMVar)
-import Control.Exception (throwIO, try)
-#ifdef __DEBUG__
+import Control.Exception (SomeException, catch, displayException, throwIO, try)
 import Control.Monad (when)
-#endif
 import Control.Monad.IO.Class (liftIO)
 import Data.Coerce (coerce)
 import Data.Functor ((<&>))
@@ -16,13 +14,14 @@ import Data.Int (Int32)
 #ifdef GHC_DEBUG
 import GHC.Debug.Stub (withGhcDebugUnix)
 #endif
-import GHC (DynFlags (..), Ghc, ModIface, getSession)
+import GHC (DynFlags (..), Ghc, HscEnv, ModIface, getSession)
 import GHC.Driver.DynFlags (GhcMode (..))
 import GHC.Driver.Monad (reflectGhc, reifyGhc)
 import GhcWorker.CompileResult (CompileResult (..), usedDepFiles, writeResult)
 import GhcWorker.Instrumentation (Hooks (..), InstrumentedHandler (..))
 import Internal.AbiHash (AbiHash (..), showAbiHash)
 import Internal.Compile.Make (compileModuleWithDepsInHpt)
+import Internal.Compile.NeededIface.Dump (dumpNeededIfaces)
 #ifdef GHC_DEBUG
 import Internal.Debug (debugSocketPath)
 #endif
@@ -52,17 +51,20 @@ import Internal.State (dumpState)
 -- Depending on @mode@ this will either use the old EPS-based oneshot-style compilation logic or the HPT-based
 -- make-style implementation.
 compileAndReadAbiHash ::
+  FeatureFlags ->
+  Logger ->
   GhcMode ->
   (TargetSpec -> Ghc (Maybe ModIface)) ->
   Hooks ->
   BuckArgs ->
   TargetSpec ->
   Ghc (Maybe CompileResult)
-compileAndReadAbiHash ghcMode compile hooks args target = do
+compileAndReadAbiHash features logger ghcMode compile hooks args target = do
   liftIO $ hooks.compileStart args (Just target)
   modifyGlobalFlags \ d -> d {ghcMode}
   compile target >>= traverse \ iface -> do
     hsc_env <- getSession
+    liftIO $ dumpIfRequested features logger hsc_env iface
     let
       abiHash :: Maybe AbiHash
       abiHash = do
@@ -70,6 +72,18 @@ compileAndReadAbiHash ghcMode compile hooks args target = do
         Just AbiHash {path, hash = showAbiHash hsc_env iface}
       depFiles = usedDepFiles hsc_env iface
     pure CompileResult {abiHash, depFiles}
+
+-- | Run the @needed-iface-dump@ diagnostic when the feature flag is on.
+--
+-- The dump is strictly diagnostic, so it is captured and reported rather than
+-- allowed to fail the compilation: a bug in the prediction should not turn a
+-- build that would otherwise succeed into a failure.
+dumpIfRequested :: FeatureFlags -> Logger -> HscEnv -> ModIface -> IO ()
+dumpIfRequested features logger hsc_env iface =
+  when features.neededIfaceDump do
+    dumpNeededIfaces logger hsc_env iface
+      `catch` \(err :: SomeException) ->
+        logger.debug ("needed-ifaces: dump failed: " ++ displayException err)
 
 -- | Process a worker request based on the operational mode specified in the request arguments, either compiling a
 -- single module for 'ModeCompile' (@-c@), or computing and writing the module graph to a JSON file for 'ModeMetadata'
@@ -104,7 +118,7 @@ dispatch hooks env args =
       Nothing ->
         withGhcMakeSource env (withTarget compileHpt . TargetSource)
 
-    compileHpt = compileAndReadAbiHash CompManager compileModule hooks args
+    compileHpt = compileAndReadAbiHash (env.args.features) env.log CompManager compileModule hooks args
 
     compileModule target = do
       fixedNodeFlags <- liftIO (fmap (.make.fixedNodeFlags) (readMVar env.state))

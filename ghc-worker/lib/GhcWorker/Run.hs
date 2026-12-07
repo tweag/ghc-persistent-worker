@@ -64,6 +64,7 @@ featureFlagsParser =
         (instrument, FeatureInstrument) -> flags {instrument}
         (lazyByteCode, FeatureLazyByteCode) -> flags {lazyByteCode}
         (useIncrModGraph, FeatureIncrModGraph) -> flags {useIncrModGraph}
+        (neededIfaceDump, FeatureNeededIfaceDump) -> flags {neededIfaceDump}
 
     flagOption value = do
       flag <- eitherReader \case
@@ -73,6 +74,7 @@ featureFlagsParser =
         "instrument" -> Right FeatureInstrument
         "lazy-byte-code" -> Right FeatureLazyByteCode
         "incr-mod-graph" -> Right FeatureIncrModGraph
+        "needed-iface-dump" -> Right FeatureNeededIfaceDump
         flag -> Left ("Invalid feature flag: " ++ flag)
       pure (value, flag)
 

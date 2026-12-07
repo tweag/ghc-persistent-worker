@@ -47,6 +47,7 @@ module Internal.Compile.NeededIface
   , LoadIface
   , neededMods
   , neededFiles
+  , renderReason
   ) where
 
 import Data.List (nub)
@@ -652,3 +653,17 @@ insertReasons
   :: Key -> [NeededReason] -> Map Key [NeededReason] -> Map Key [NeededReason]
 insertReasons key reasons =
     Map.insertWith (\new old -> nub (new ++ old)) key reasons
+
+-- | Compact, stable rendering of a reason: the constructor name, followed by
+-- @:@ and its payload when it has one.
+--
+-- Used both by the worker's @needed-iface-dump@ log output and by the tests, so
+-- that the vocabulary in the logs matches the vocabulary in the expectations.
+renderReason :: NeededReason -> String
+renderReason = \case
+  UsedByUsages -> "UsedByUsages"
+  MentionedInType decl -> "MentionedInType:" ++ decl
+  InstanceInScope cls -> "InstanceInScope:" ++ cls
+  OrphanModule -> "OrphanModule"
+  RuleMentionsUsedDefinition rule -> "RuleMentionsUsedDefinition:" ++ rule
+  MentionedInUnfolding decl -> "MentionedInUnfolding:" ++ decl
